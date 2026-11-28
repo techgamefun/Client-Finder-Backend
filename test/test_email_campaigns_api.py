@@ -2,11 +2,13 @@ from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy import select
 
 from app.models import (
     ConnectedGmailAccount,
     Contact,
     EmailCampaign,
+    EmailCampaignDelivery,
     EmailCampaignRecipient,
     EmailTemplate,
     UserGmailAssignment,
@@ -240,6 +242,93 @@ def test_campaign_preview_excludes_suppressed_contacts(client):
     assert preview.json()["skipped_suppressed_contacts"] == 1
     assert preview.json()["skipped_websites_without_email"] == 0
     assert preview.json()["skipped_website_ids"] == []
+
+
+def test_website_registry_shows_sender_from_latest_sent_delivery(client):
+    organization_id, user_id = _session_ids(client)
+    account_ids = [
+        _create_account(organization_id, user_id),
+        _create_account(organization_id, user_id),
+    ]
+    template_id = _create_template(client, organization_id)
+    website_id, _ = _create_website_with_contact(
+        organization_id,
+        email="first@example.test",
+    )
+    pending_website_id, _ = _create_website_with_contact(
+        organization_id,
+        email="pending@example.test",
+    )
+    campaign = _create_campaign(
+        client,
+        organization_id,
+        template_id,
+        account_ids,
+        follow_up_steps=[
+            {"template_id": str(template_id), "delay_days": 1},
+        ],
+    )
+    assert campaign.status_code == 201, campaign.text
+    campaign_id = UUID(campaign.json()["id"])
+
+    started = client.post(
+        f"/api/v1/orgs/{organization_id}/campaigns/{campaign_id}/start",
+        json={
+            "website_ids": [
+                str(website_id),
+                str(pending_website_id),
+            ],
+        },
+    )
+    assert started.status_code == 200, started.text
+
+    with TestingSessionLocal() as db:
+        recipient = db.scalar(
+            select(EmailCampaignRecipient).where(
+                EmailCampaignRecipient.campaign_id == campaign_id,
+                EmailCampaignRecipient.website_id == website_id,
+            )
+        )
+        assert recipient is not None
+        now = datetime.now(timezone.utc)
+        db.add_all(
+            [
+                EmailCampaignDelivery(
+                    org_id=organization_id,
+                    campaign_id=campaign_id,
+                    recipient_id=recipient.id,
+                    gmail_account_id=account_ids[0],
+                    step_index=0,
+                    to_email=recipient.to_email,
+                    gmail_message_id="first-sent-message",
+                    gmail_thread_id="first-sent-thread",
+                    sent_at=now - timedelta(days=2),
+                ),
+                EmailCampaignDelivery(
+                    org_id=organization_id,
+                    campaign_id=campaign_id,
+                    recipient_id=recipient.id,
+                    gmail_account_id=account_ids[1],
+                    step_index=1,
+                    to_email=recipient.to_email,
+                    gmail_message_id="latest-sent-message",
+                    gmail_thread_id="latest-sent-thread",
+                    sent_at=now - timedelta(days=1),
+                ),
+            ]
+        )
+        latest_sender_email = db.scalar(
+            select(ConnectedGmailAccount.email_address).where(
+                ConnectedGmailAccount.id == account_ids[1],
+            )
+        )
+        db.commit()
+
+    registry = client.get("/api/v1/websites/registry-page")
+    assert registry.status_code == 200, registry.text
+    websites = {item["id"]: item for item in registry.json()["items"]}
+    assert websites[str(website_id)]["outreach_from_email"] == latest_sender_email
+    assert websites[str(pending_website_id)]["outreach_from_email"] is None
 
 
 def test_campaign_accepts_configured_follow_up_steps(client):

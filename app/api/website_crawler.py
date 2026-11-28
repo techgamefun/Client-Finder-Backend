@@ -1,7 +1,7 @@
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
@@ -35,12 +35,28 @@ from app.services.crawl_jobs import (
 from app.services.manual_website_completion import (
     complete_failed_website_crawl_manually,
 )
+from app.tenant_context import get_tenant_context
 
 
 router = APIRouter(
     prefix="/crawler",
     tags=["Website Crawler"],
 )
+
+
+def _group_assignment_owner(
+    group_id: UUID | None,
+    new_group_name: str | None,
+) -> tuple[UUID | None, UUID | None]:
+    if group_id is None and new_group_name is None:
+        return None, None
+    context = get_tenant_context()
+    if context is None or context.user_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Sign in to assign websites to a group.",
+        )
+    return context.organization_id, context.user_id
 
 
 @router.post(
@@ -52,9 +68,17 @@ async def crawl_websites(
     payload: WebsiteCrawlBatchRequest,
     db: Annotated[Session, Depends(get_db)],
 ) -> WebsiteCrawlBatchResponse:
+    organization_id, created_by_user_id = _group_assignment_owner(
+        payload.group_id,
+        payload.new_group_name,
+    )
     jobs, excluded = await create_website_crawl_jobs(
         [str(website_url) for website_url in payload.website_urls],
         db,
+        group_id=payload.group_id,
+        new_group_name=payload.new_group_name,
+        organization_id=organization_id,
+        created_by_user_id=created_by_user_id,
     )
     return WebsiteCrawlBatchResponse(
         jobs=[
@@ -84,7 +108,18 @@ async def crawl_website(
     payload: WebsiteCrawlRequest,
     db: Annotated[Session, Depends(get_db)],
 ) -> WebsiteCrawlJobResponse:
-    job = await create_website_crawl_job(str(payload.website_url), db)
+    organization_id, created_by_user_id = _group_assignment_owner(
+        payload.group_id,
+        payload.new_group_name,
+    )
+    job = await create_website_crawl_job(
+        str(payload.website_url),
+        db,
+        group_id=payload.group_id,
+        new_group_name=payload.new_group_name,
+        organization_id=organization_id,
+        created_by_user_id=created_by_user_id,
+    )
     return await run_in_threadpool(get_website_crawl_job, job.id, db)
 
 

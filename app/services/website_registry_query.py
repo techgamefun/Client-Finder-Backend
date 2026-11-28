@@ -1,4 +1,6 @@
+from decimal import Decimal
 from typing import Literal
+from uuid import UUID
 
 from sqlalchemy import (
     JSON,
@@ -21,11 +23,17 @@ from sqlalchemy.orm import (
 
 from app.models import (
     Contact,
+    ConnectedGmailAccount,
+    EmailCampaignDelivery,
+    EmailCampaignRecipient,
     ExcludedDomain,
     PageSpeedScan,
+    ServiceType,
     Website,
     WebsiteCrawl,
+    WebsiteGroup,
     WebsiteHypeStatProfile,
+    WebsiteService,
 )
 
 WebsiteSortKey = Literal[
@@ -33,6 +41,8 @@ WebsiteSortKey = Literal[
     "emails",
     "website_type",
     "site_topic",
+    "service",
+    "service_price",
     "language",
     "crawled_at",
     "hypestat_monthly_visits",
@@ -51,6 +61,53 @@ WebsiteSortKey = Literal[
     "pagespeed_mobile_best_practices",
     "pagespeed_mobile_seo",
 ]
+
+
+def get_latest_outreach_sender_emails(
+    db: Session,
+    websites: list[Website],
+) -> dict[UUID, str]:
+    if not websites:
+        return {}
+
+    latest_deliveries = (
+        select(
+            EmailCampaignRecipient.website_id.label("website_id"),
+            ConnectedGmailAccount.email_address.label("email_address"),
+            func.row_number()
+            .over(
+                partition_by=EmailCampaignRecipient.website_id,
+                order_by=(
+                    EmailCampaignDelivery.sent_at.desc(),
+                    EmailCampaignDelivery.id.desc(),
+                ),
+            )
+            .label("row_number"),
+        )
+        .join(
+            EmailCampaignDelivery,
+            EmailCampaignDelivery.recipient_id == EmailCampaignRecipient.id,
+        )
+        .join(
+            ConnectedGmailAccount,
+            ConnectedGmailAccount.id == EmailCampaignDelivery.gmail_account_id,
+        )
+        .join(Website, Website.id == EmailCampaignRecipient.website_id)
+        .where(
+            Website.id.in_([website.id for website in websites]),
+            Website.organization_id == EmailCampaignRecipient.org_id,
+            EmailCampaignRecipient.org_id == EmailCampaignDelivery.org_id,
+            EmailCampaignDelivery.org_id == ConnectedGmailAccount.org_id,
+        )
+        .subquery()
+    )
+    rows = db.execute(
+        select(
+            latest_deliveries.c.website_id,
+            latest_deliveries.c.email_address,
+        ).where(latest_deliveries.c.row_number == 1)
+    )
+    return dict(rows.all())
 
 
 def _json_path(value, *path: str):
@@ -183,6 +240,7 @@ def _conditions(
     db: Session,
     *,
     search: str,
+    group_id: UUID | None,
     status: str | None,
     page_type: str | None,
     category: str | None,
@@ -199,8 +257,17 @@ def _conditions(
     hypestat_country: str | None,
     backlink_country: str | None,
     audience_country: str | None,
+    service_type: str,
+    service_direction: str | None,
+    service_currency: str | None,
+    minimum_service_price: Decimal | None,
+    maximum_service_price: Decimal | None,
 ):
     conditions = [_website_is_not_excluded()]
+    if group_id is not None:
+        conditions.append(
+            Website.website_groups.any(WebsiteGroup.id == group_id)
+        )
     if status:
         conditions.append(Website.status == status)
     if page_type:
@@ -268,6 +335,54 @@ def _conditions(
     if audience_country:
         conditions.append(_audience_country_exists(db, audience_country))
 
+    service_conditions = []
+    normalized_service_type = service_type.strip().casefold()
+    if normalized_service_type:
+        escaped_service_type = (
+            normalized_service_type.replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
+        )
+        service_conditions.append(
+            func.lower(ServiceType.name).like(
+                f"%{escaped_service_type}%",
+                escape="\\",
+            )
+        )
+    if service_direction:
+        service_conditions.append(
+            WebsiteService.direction == service_direction,
+        )
+    if service_currency:
+        service_conditions.append(
+            func.upper(WebsiteService.currency_code)
+            == service_currency.upper(),
+        )
+    if minimum_service_price is not None:
+        service_conditions.append(
+            WebsiteService.amount >= minimum_service_price,
+        )
+    if maximum_service_price is not None:
+        service_conditions.append(
+            WebsiteService.amount <= maximum_service_price,
+        )
+    if service_conditions:
+        conditions.append(
+            exists(
+                select(literal(1))
+                .select_from(WebsiteService)
+                .join(
+                    ServiceType,
+                    ServiceType.id == WebsiteService.service_type_id,
+                )
+                .where(
+                    WebsiteService.website_id == Website.id,
+                    *service_conditions,
+                )
+                .correlate(Website)
+            )
+        )
+
     normalized_search = search.strip().casefold()
     if normalized_search:
         escaped = (
@@ -313,6 +428,7 @@ def get_website_registry_page(
     limit: int,
     offset: int,
     search: str,
+    group_id: UUID | None,
     status: str | None,
     page_type: str | None,
     category: str | None,
@@ -329,12 +445,18 @@ def get_website_registry_page(
     hypestat_country: str | None,
     backlink_country: str | None,
     audience_country: str | None,
+    service_type: str,
+    service_direction: str | None,
+    service_currency: str | None,
+    minimum_service_price: Decimal | None,
+    maximum_service_price: Decimal | None,
     sort_by: WebsiteSortKey | None,
     sort_direction: Literal["ascending", "descending"],
 ) -> tuple[list[Website], int, int, int]:
     conditions = _conditions(
         db,
         search=search,
+        group_id=group_id,
         status=status,
         page_type=page_type,
         category=category,
@@ -351,10 +473,16 @@ def get_website_registry_page(
         hypestat_country=hypestat_country,
         backlink_country=backlink_country,
         audience_country=audience_country,
+        service_type=service_type,
+        service_direction=service_direction,
+        service_currency=service_currency,
+        minimum_service_price=minimum_service_price,
+        maximum_service_price=maximum_service_price,
     )
     has_filters = any(
         (
             search.strip(),
+            group_id,
             status,
             page_type,
             category,
@@ -369,6 +497,11 @@ def get_website_registry_page(
             hypestat_country,
             backlink_country,
             audience_country,
+            service_type.strip(),
+            service_direction,
+            service_currency,
+            minimum_service_price is not None,
+            maximum_service_price is not None,
         )
     )
     needs_profile_join = any(
@@ -424,6 +557,27 @@ def get_website_registry_page(
         ),
         "website_type": Website.page_type,
         "site_topic": cast(Website.site_topic, String),
+        "service": (
+            select(func.lower(ServiceType.name))
+            .select_from(WebsiteService)
+            .join(
+                ServiceType,
+                ServiceType.id == WebsiteService.service_type_id,
+            )
+            .where(WebsiteService.website_id == Website.id)
+            .order_by(WebsiteService.created_at, WebsiteService.id)
+            .limit(1)
+            .correlate(Website)
+            .scalar_subquery()
+        ),
+        "service_price": (
+            select(WebsiteService.amount)
+            .where(WebsiteService.website_id == Website.id)
+            .order_by(WebsiteService.created_at, WebsiteService.id)
+            .limit(1)
+            .correlate(Website)
+            .scalar_subquery()
+        ),
         "language": Website.language,
         "crawled_at": WebsiteCrawl.crawled_at,
         "hypestat_monthly_visits": _profile_value(
@@ -510,7 +664,13 @@ def get_website_registry_page(
         joinedload(Website.hypestat_profile).load_only(
             WebsiteHypeStatProfile.payload,
         ),
-        selectinload(Website.contacts).load_only(Contact.business_email),
+        selectinload(Website.contacts).load_only(
+            Contact.business_email,
+            Contact.business_phone,
+        ),
+        selectinload(Website.services).selectinload(
+            WebsiteService.service_type,
+        ),
     )
     if needs_profile_join or sort_by in {
         "hypestat_monthly_visits",

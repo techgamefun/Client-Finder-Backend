@@ -1,19 +1,24 @@
 from datetime import datetime, timezone
+from decimal import Decimal
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from conftest import TestingSessionLocal
 from app.models import (
     Contact,
     ExcludedDomain,
+    Organization,
     PageSpeedScan,
     PageSpeedScanJob,
     SearchKeyword,
+    ServiceType,
     Website,
     WebsiteCrawl,
     WebsiteCrawlJob,
+    WebsiteGroup,
     WebsiteHypeStatProfile,
+    WebsiteService,
 )
 from app.schemas.discovery import (
     DiscoveryProvider,
@@ -47,10 +52,16 @@ def test_websites_endpoint_returns_domain_and_crawl_details(client):
                 Contact(
                     website_id=website.id,
                     business_email="hello@example.com",
+                    business_phone="+1 415 555 0101",
                 ),
                 Contact(
                     website_id=website.id,
                     business_email="sales@example.com",
+                    business_phone=" +1 415 555 0102 ",
+                ),
+                Contact(
+                    website_id=website.id,
+                    business_phone="+1 415 555 0101",
                 ),
             ]
         )
@@ -65,6 +76,7 @@ def test_websites_endpoint_returns_domain_and_crawl_details(client):
     assert website["website_url"] == "https://example.com/"
     assert website["domain"] == "example.com"
     assert website["emails"] == ["hello@example.com", "sales@example.com"]
+    assert website["phones"] == ["+1 415 555 0101", "+1 415 555 0102"]
     assert website["status"] == "new"
     assert "company_id" not in website
     assert "review_status" not in website
@@ -80,12 +92,175 @@ def test_websites_endpoint_returns_domain_and_crawl_details(client):
     registry_response = client.get("/api/v1/websites/registry-page")
     assert registry_response.status_code == 200
     assert registry_response.json()["items"][0]["emails"] == website["emails"]
+    assert registry_response.json()["items"][0]["phones"] == website["phones"]
     website_parameters = client.get("/openapi.json").json()["paths"][
         "/api/v1/websites"
     ]["get"]["parameters"]
     assert "site_type" not in {
         parameter["name"] for parameter in website_parameters
     }
+
+
+def test_website_registry_page_filters_by_group(client):
+    with TestingSessionLocal() as db:
+        grouped_website = Website(
+            website_url="https://grouped.example/",
+            domain="grouped.example",
+        )
+        ungrouped_website = Website(
+            website_url="https://ungrouped.example/",
+            domain="ungrouped.example",
+        )
+        group = WebsiteGroup(name="Priority websites")
+        group.websites.append(grouped_website)
+        db.add_all([grouped_website, ungrouped_website, group])
+        db.commit()
+        group_id = group.id
+
+    response = client.get(
+        "/api/v1/websites/registry-page",
+        params={"group_id": str(group_id)},
+    )
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["total_count"] == 1
+    assert [website["domain"] for website in result["items"]] == [
+        "grouped.example",
+    ]
+
+
+def test_website_services_can_be_replaced_and_are_returned_in_registry(client):
+    with TestingSessionLocal() as db:
+        website = Website(
+            website_url="https://services.example/",
+            domain="services.example",
+        )
+        db.add(website)
+        db.commit()
+        website_id = website.id
+
+    response = client.put(
+        f"/api/v1/websites/{website_id}/services",
+        json={
+            "services": [
+                {
+                    "service_type": "  Web   design ",
+                    "direction": "offers",
+                    "amount": "2500.00",
+                    "currency_code": "usd",
+                    "price_basis": "per_project",
+                },
+                {
+                    "service_type": "SEO",
+                    "direction": "seeks",
+                    "amount": None,
+                    "currency_code": None,
+                    "price_basis": None,
+                },
+            ],
+        },
+    )
+
+    assert response.status_code == 200
+    services = response.json()
+    assert len(services) == 2
+    services_by_type = {service["service_type"]: service for service in services}
+    assert services_by_type["Web design"]["direction"] == "offers"
+    assert services_by_type["Web design"]["amount"] == "2500.00"
+    assert services_by_type["Web design"]["currency_code"] == "USD"
+    assert services_by_type["Web design"]["price_basis"] == "per_project"
+    assert services_by_type["SEO"]["direction"] == "seeks"
+    assert services_by_type["SEO"]["amount"] is None
+
+    service_types_response = client.get("/api/v1/websites/service-types")
+    assert service_types_response.status_code == 200
+    assert set(service_types_response.json()) == {"SEO", "Web design"}
+
+    registry_response = client.get("/api/v1/websites/registry-page")
+    assert registry_response.status_code == 200
+    registry_website = next(
+        item
+        for item in registry_response.json()["items"]
+        if item["id"] == str(website_id)
+    )
+    assert registry_website["services"] == services
+
+    clear_response = client.put(
+        f"/api/v1/websites/{website_id}/services",
+        json={"services": []},
+    )
+    assert clear_response.status_code == 200
+    assert clear_response.json() == []
+    with TestingSessionLocal() as db:
+        assert db.scalars(select(WebsiteService)).all() == []
+        assert len(db.scalars(select(ServiceType)).all()) == 2
+
+
+def test_website_services_require_currency_when_amount_is_set(client):
+    response = client.put(
+        f"/api/v1/websites/{uuid4()}/services",
+        json={
+            "services": [
+                {
+                    "service_type": "Consulting",
+                    "direction": "offers",
+                    "amount": "100",
+                    "currency_code": None,
+                    "price_basis": "hourly",
+                },
+            ],
+        },
+    )
+
+    assert response.status_code == 422
+
+
+def test_website_services_route_is_tenant_scoped(client):
+    other_organization_id = uuid4()
+    with TestingSessionLocal() as db:
+        db.add(
+            Organization(
+                id=other_organization_id,
+                name="Another organization",
+            )
+        )
+        website = Website(
+            website_url="https://another-tenant.example/",
+            domain="another-tenant.example",
+        )
+        service_type = ServiceType(
+            name="Private service type",
+            normalized_name="private service type",
+        )
+        db.add_all([website, service_type])
+        db.flush()
+        db.add(
+            WebsiteService(
+                website=website,
+                service_type=service_type,
+                direction="offers",
+            )
+        )
+        db.commit()
+        website_id = website.id
+        db.execute(
+            update(Website)
+            .where(Website.id == website_id)
+            .values(organization_id=other_organization_id)
+        )
+        db.commit()
+
+    service_types_response = client.get("/api/v1/websites/service-types")
+    assert service_types_response.status_code == 200
+    assert service_types_response.json() == []
+
+    response = client.put(
+        f"/api/v1/websites/{website_id}/services",
+        json={"services": []},
+    )
+
+    assert response.status_code == 404
 
 
 def test_crawler_jobs_search_status_and_pagination(client):
@@ -386,6 +561,153 @@ def test_website_registry_sorts_by_first_email_case_insensitively(client):
         "beta.example",
         "no-email.example",
     ]
+
+
+def test_website_registry_sorts_by_primary_service_and_price(client):
+    with TestingSessionLocal() as db:
+        rows = [
+            ("zeta-service.example", "Zeta service", "2000.00"),
+            ("alpha-service.example", "Alpha service", "1200.00"),
+            ("beta-service.example", "Beta service", None),
+        ]
+        for domain, service_name, amount in rows:
+            website = Website(
+                website_url=f"https://{domain}/",
+                domain=domain,
+            )
+            service_type = ServiceType(
+                name=service_name,
+                normalized_name=service_name.casefold(),
+            )
+            db.add_all([website, service_type])
+            db.flush()
+            db.add(
+                WebsiteService(
+                    website_id=website.id,
+                    service_type_id=service_type.id,
+                    direction="offers",
+                    amount=Decimal(amount) if amount else None,
+                    currency_code="USD" if amount else None,
+                )
+            )
+        db.add(
+            Website(
+                website_url="https://no-service.example/",
+                domain="no-service.example",
+            )
+        )
+        db.commit()
+
+    service_sort = client.get(
+        "/api/v1/websites/registry-page",
+        params={"sort_by": "service", "sort_direction": "ascending"},
+    )
+    price_sort = client.get(
+        "/api/v1/websites/registry-page",
+        params={"sort_by": "service_price", "sort_direction": "ascending"},
+    )
+
+    assert service_sort.status_code == 200
+    assert [row["domain"] for row in service_sort.json()["items"]] == [
+        "alpha-service.example",
+        "beta-service.example",
+        "zeta-service.example",
+        "no-service.example",
+    ]
+    assert price_sort.status_code == 200
+    assert [row["domain"] for row in price_sort.json()["items"][:2]] == [
+        "alpha-service.example",
+        "zeta-service.example",
+    ]
+    assert {row["domain"] for row in price_sort.json()["items"][2:]} == {
+        "beta-service.example",
+        "no-service.example",
+    }
+
+
+def test_website_registry_filters_service_and_price_on_the_same_service(client):
+    with TestingSessionLocal() as db:
+        websites = {
+            domain: Website(
+                website_url=f"https://{domain}/",
+                domain=domain,
+            )
+            for domain in (
+                "match-service.example",
+                "mismatch-service.example",
+                "other-service.example",
+            )
+        }
+        types = {
+            name: ServiceType(name=name, normalized_name=name.casefold())
+            for name in ("Web design", "SEO", "Copywriting")
+        }
+        db.add_all([*websites.values(), *types.values()])
+        db.flush()
+        db.add_all(
+            [
+                WebsiteService(
+                    website=websites["match-service.example"],
+                    service_type=types["Web design"],
+                    direction="offers",
+                    amount=Decimal("2500.00"),
+                    currency_code="USD",
+                    price_basis="per_project",
+                ),
+                WebsiteService(
+                    website=websites["mismatch-service.example"],
+                    service_type=types["Web design"],
+                    direction="offers",
+                    amount=Decimal("100.00"),
+                    currency_code="EUR",
+                ),
+                WebsiteService(
+                    website=websites["mismatch-service.example"],
+                    service_type=types["SEO"],
+                    direction="offers",
+                    amount=Decimal("5000.00"),
+                    currency_code="USD",
+                ),
+                WebsiteService(
+                    website=websites["other-service.example"],
+                    service_type=types["Copywriting"],
+                    direction="offers",
+                    amount=Decimal("2500.00"),
+                    currency_code="USD",
+                ),
+            ]
+        )
+        db.commit()
+
+    response = client.get(
+        "/api/v1/websites/registry-page",
+        params={
+            "service_type": "web design",
+            "service_direction": "offers",
+            "service_currency": "usd",
+            "minimum_service_price": "2000",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["total_count"] == 1
+    assert response.json()["items"][0]["domain"] == "match-service.example"
+
+    missing_currency = client.get(
+        "/api/v1/websites/registry-page",
+        params={"minimum_service_price": "100"},
+    )
+    assert missing_currency.status_code == 422
+
+    invalid_range = client.get(
+        "/api/v1/websites/registry-page",
+        params={
+            "service_currency": "USD",
+            "minimum_service_price": "500",
+            "maximum_service_price": "100",
+        },
+    )
+    assert invalid_range.status_code == 422
 
 
 def test_website_registry_page_filters_and_paginates_on_the_backend(client):

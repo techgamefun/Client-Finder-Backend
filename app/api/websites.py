@@ -1,3 +1,4 @@
+from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -17,9 +18,11 @@ from app.api.deps import get_db, require_authenticated_context
 from app.models import (
     Contact,
     PageSpeedScan,
+    ServiceType,
     Website,
     WebsiteCrawlJob,
     WebsiteGroup,
+    WebsiteService,
 )
 from app.schemas.job_queue import BatchJobRetryRequest, BatchJobRetryResponse
 from app.schemas.job_queue import QueueJobsPageResponse
@@ -49,6 +52,8 @@ from app.schemas.website import (
     WebsiteRegistryFacetsResponse,
     WebsiteRegistryPageResponse,
     WebsiteResponse,
+    WebsiteServiceResponse,
+    WebsiteServicesReplace,
     WebsiteUpdate,
 )
 from app.schemas.website_analytics import WebsiteAnalyticsResponse
@@ -95,6 +100,7 @@ from app.services.ahrefs import (
 from app.services.website_hypestat import refetch_website_hypestat_profile
 from app.services.website_registry_query import (
     WebsiteSortKey,
+    get_latest_outreach_sender_emails,
     get_website_registry_facets,
     get_website_registry_page,
 )
@@ -143,7 +149,13 @@ def list_websites(
         .options(
             selectinload(Website.crawl),
             selectinload(Website.hypestat_profile),
-            selectinload(Website.contacts).load_only(Contact.business_email),
+            selectinload(Website.contacts).load_only(
+                Contact.business_email,
+                Contact.business_phone,
+            ),
+            selectinload(Website.services).selectinload(
+                WebsiteService.service_type,
+            ),
         )
         .order_by(Website.created_at.desc(), Website.id.desc())
         .limit(limit)
@@ -166,6 +178,26 @@ def list_websites(
         )
         for website in websites
     ]
+
+
+@router.get("/service-types", response_model=list[str])
+def list_website_service_types(
+    context: CurrentContext,
+    db: WebsiteSession,
+) -> list[str]:
+    return list(
+        db.scalars(
+            select(ServiceType.name)
+            .join(
+                WebsiteService,
+                WebsiteService.service_type_id == ServiceType.id,
+            )
+            .join(Website, Website.id == WebsiteService.website_id)
+            .where(Website.organization_id == context.organization_id)
+            .group_by(ServiceType.name)
+            .order_by(func.lower(ServiceType.name), ServiceType.name)
+        ).all()
+    )
 
 
 @router.get("/groups", response_model=list[WebsiteGroupResponse])
@@ -358,6 +390,28 @@ def list_website_registry_page(
     hypestat_country: str | None = Query(default=None, max_length=100),
     backlink_country: str | None = Query(default=None, max_length=100),
     audience_country: str | None = Query(default=None, max_length=100),
+    group_id: UUID | None = Query(default=None),
+    service_type: Annotated[str, Query(max_length=100)] = "",
+    service_direction: Literal["offers", "seeks"] | None = Query(
+        default=None,
+    ),
+    service_currency: Annotated[
+        str,
+        Query(min_length=3, max_length=3, pattern=r"^[A-Za-z]{3}$"),
+    ]
+    | None = None,
+    minimum_service_price: Decimal | None = Query(
+        default=None,
+        ge=0,
+        max_digits=12,
+        decimal_places=2,
+    ),
+    maximum_service_price: Decimal | None = Query(
+        default=None,
+        ge=0,
+        max_digits=12,
+        decimal_places=2,
+    ),
     sort_by: WebsiteSortKey | None = Query(default=None),
     sort_direction: Literal["ascending", "descending"] = "ascending",
 ) -> WebsiteRegistryPageResponse:
@@ -380,12 +434,30 @@ def list_website_registry_page(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Minimum PageSpeed score cannot exceed the maximum.",
         )
+    if (
+        minimum_service_price is not None
+        or maximum_service_price is not None
+    ) and service_currency is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Choose a currency when filtering by service price.",
+        )
+    if (
+        minimum_service_price is not None
+        and maximum_service_price is not None
+        and minimum_service_price > maximum_service_price
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Minimum service price cannot exceed the maximum.",
+        )
     websites, total_count, indexed_count, website_count = (
         get_website_registry_page(
             db,
             limit=limit,
             offset=offset,
             search=search,
+            group_id=group_id,
             status=status_filter,
             page_type=page_type,
             category=category,
@@ -402,12 +474,18 @@ def list_website_registry_page(
             hypestat_country=hypestat_country,
             backlink_country=backlink_country,
             audience_country=audience_country,
+            service_type=service_type,
+            service_direction=service_direction,
+            service_currency=service_currency,
+            minimum_service_price=minimum_service_price,
+            maximum_service_price=maximum_service_price,
             sort_by=sort_by,
             sort_direction=sort_direction,
         )
     )
     crawl_job_statuses = _crawl_job_statuses(db, websites)
     pagespeed_scans = _latest_pagespeed_scans(db, websites)
+    outreach_senders = get_latest_outreach_sender_emails(db, websites)
     return WebsiteRegistryPageResponse(
         items=[
             _website_response(
@@ -421,6 +499,7 @@ def list_website_registry_page(
                 ),
                 include_crawl_signals=False,
                 include_created_by=False,
+                outreach_from_email=outreach_senders.get(website.id),
             )
             for website in websites
         ],
@@ -643,6 +722,9 @@ def get_website_detail(
             selectinload(Website.hypestat_profile),
             selectinload(Website.search_keywords),
             selectinload(Website.contacts),
+            selectinload(Website.services).selectinload(
+                WebsiteService.service_type,
+            ),
         )
         .where(Website.id == website_id)
     )
@@ -859,6 +941,53 @@ async def refresh_ahrefs_metrics(
     return await fetch_website_ahrefs_metrics(website_id, db)
 
 
+@router.put(
+    "/{website_id}/services",
+    response_model=list[WebsiteServiceResponse],
+)
+def replace_website_services(
+    website_id: UUID,
+    payload: WebsiteServicesReplace,
+    context: CurrentContext,
+    db: WebsiteSession,
+) -> list[WebsiteServiceResponse]:
+    website = _get_website_for_context(db, website_id, context)
+    service_types = [
+        _get_or_create_service_type(db, service.service_type)
+        for service in payload.services
+    ]
+    website.services = [
+        WebsiteService(
+            service_type=service_types[index],
+            direction=service.direction,
+            amount=service.amount,
+            currency_code=service.currency_code,
+            price_basis=service.price_basis,
+        )
+        for index, service in enumerate(payload.services)
+    ]
+    db.commit()
+
+    saved_services = db.scalars(
+        select(WebsiteService)
+        .options(selectinload(WebsiteService.service_type))
+        .where(WebsiteService.website_id == website_id)
+        .order_by(WebsiteService.created_at, WebsiteService.id)
+    ).all()
+    return [
+        WebsiteServiceResponse(
+            id=service.id,
+            service_type_id=service.service_type_id,
+            service_type=service.service_type.name,
+            direction=service.direction,
+            amount=service.amount,
+            currency_code=service.currency_code,
+            price_basis=service.price_basis,
+        )
+        for service in saved_services
+    ]
+
+
 @router.patch("/{website_id}", response_model=WebsiteResponse)
 def update_website(
     website_id: UUID,
@@ -868,7 +997,12 @@ def update_website(
 ) -> WebsiteResponse:
     website = db.scalar(
         select(Website)
-        .options(selectinload(Website.crawl))
+        .options(
+            selectinload(Website.crawl),
+            selectinload(Website.services).selectinload(
+                WebsiteService.service_type,
+            ),
+        )
         .where(
             Website.id == website_id,
             Website.organization_id == context.organization_id,
@@ -924,6 +1058,35 @@ def update_website(
     db.refresh(website)
     crawl_job_status = _crawl_job_statuses(db, [website]).get(website.website_url)
     return _website_response(website, crawl_job_status)
+
+
+def _get_or_create_service_type(db: Session, name: str) -> ServiceType:
+    normalized_name = name.casefold()
+    service_type = db.scalar(
+        select(ServiceType).where(
+            ServiceType.normalized_name == normalized_name,
+        )
+    )
+    if service_type is not None:
+        return service_type
+
+    try:
+        with db.begin_nested():
+            service_type = ServiceType(
+                name=name,
+                normalized_name=normalized_name,
+            )
+            db.add(service_type)
+            db.flush()
+    except IntegrityError:
+        service_type = db.scalar(
+            select(ServiceType).where(
+                ServiceType.normalized_name == normalized_name,
+            )
+        )
+        if service_type is None:
+            raise
+    return service_type
 
 
 def _crawl_job_statuses(
@@ -993,16 +1156,21 @@ def _website_response(
     website: Website,
     crawl_job_status: str | None,
     *,
+    outreach_from_email: str | None = None,
     pagespeed_desktop: PageSpeedScan | None = None,
     pagespeed_mobile: PageSpeedScan | None = None,
     include_crawl_signals: bool = True,
     include_created_by: bool = True,
 ) -> WebsiteResponse:
     emails_by_normalized: dict[str, str] = {}
+    phones_by_normalized: dict[str, str] = {}
     for contact in website.contacts:
         email = (contact.business_email or "").strip()
         if email:
             emails_by_normalized.setdefault(email.casefold(), email)
+        phone = (contact.business_phone or "").strip()
+        if phone:
+            phones_by_normalized.setdefault(phone.casefold(), phone)
     crawl_signals = []
     if include_crawl_signals and website.crawl is not None:
         crawl_signals = [
@@ -1019,6 +1187,20 @@ def _website_response(
         website_url=website.website_url,
         domain=website.domain,
         emails=sorted(emails_by_normalized.values(), key=str.casefold),
+        phones=sorted(phones_by_normalized.values(), key=str.casefold),
+        services=[
+            WebsiteServiceResponse(
+                id=service.id,
+                service_type_id=service.service_type_id,
+                service_type=service.service_type.name,
+                direction=service.direction,
+                amount=service.amount,
+                currency_code=service.currency_code,
+                price_basis=service.price_basis,
+            )
+            for service in website.services
+        ],
+        outreach_from_email=outreach_from_email,
         business_name=website.business_name,
         industry=website.industry,
         city=website.city,

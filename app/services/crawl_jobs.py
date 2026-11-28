@@ -8,7 +8,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 from starlette.concurrency import run_in_threadpool
 
-from app.models import WebsiteCrawlJob
+from app.models import WebsiteCrawlJob, WebsiteGroup
 from app.schemas.job_queue import (
     BatchJobRetryFailure,
     BatchJobRetryResponse,
@@ -41,11 +41,20 @@ class ExcludedCrawlTarget:
 async def create_website_crawl_jobs(
     website_urls: list[str],
     db: Session,
+    *,
+    group_id: UUID | None = None,
+    new_group_name: str | None = None,
+    organization_id: UUID | None = None,
+    created_by_user_id: UUID | None = None,
 ) -> tuple[list[WebsiteCrawlJob], list[ExcludedCrawlTarget]]:
     jobs, excluded = await run_in_threadpool(
         _create_website_crawl_jobs_sync,
         website_urls,
         db,
+        group_id=group_id,
+        new_group_name=new_group_name,
+        organization_id=organization_id,
+        created_by_user_id=created_by_user_id,
     )
     job_ids = [str(job.id) for job in jobs]
     if job_ids:
@@ -63,10 +72,22 @@ async def create_website_crawl_jobs(
 def _create_website_crawl_jobs_sync(
     website_urls: list[str],
     db: Session,
+    *,
+    group_id: UUID | None = None,
+    new_group_name: str | None = None,
+    organization_id: UUID | None = None,
+    created_by_user_id: UUID | None = None,
 ) -> tuple[list[WebsiteCrawlJob], list[ExcludedCrawlTarget]]:
     jobs = []
     excluded = []
     seen_domains: set[str] = set()
+    group = _resolve_website_group(
+        db,
+        group_id=group_id,
+        new_group_name=new_group_name,
+        organization_id=organization_id,
+        created_by_user_id=created_by_user_id,
+    )
 
     for website_url in website_urls:
         domain = normalize_domain(website_url)
@@ -93,6 +114,10 @@ def _create_website_crawl_jobs_sync(
             website_url,
             discovery_source="manual",
         )
+        if group is not None:
+            db.add(group)
+            if website not in group.websites:
+                group.websites.append(website)
         job = WebsiteCrawlJob(website_url=website.website_url, status="queued")
         db.add(job)
         jobs.append(job)
@@ -107,6 +132,10 @@ async def create_website_crawl_job(
     *,
     discovery_source: str = "manual",
     discovery_provider: str | None = None,
+    group_id: UUID | None = None,
+    new_group_name: str | None = None,
+    organization_id: UUID | None = None,
+    created_by_user_id: UUID | None = None,
 ) -> WebsiteCrawlJob:
     job = await run_in_threadpool(
         _create_website_crawl_job_sync,
@@ -114,6 +143,10 @@ async def create_website_crawl_job(
         db,
         discovery_source=discovery_source,
         discovery_provider=discovery_provider,
+        group_id=group_id,
+        new_group_name=new_group_name,
+        organization_id=organization_id,
+        created_by_user_id=created_by_user_id,
     )
     if job.status == "queued":
         try:
@@ -133,7 +166,18 @@ def _create_website_crawl_job_sync(
     *,
     discovery_source: str = "manual",
     discovery_provider: str | None = None,
+    group_id: UUID | None = None,
+    new_group_name: str | None = None,
+    organization_id: UUID | None = None,
+    created_by_user_id: UUID | None = None,
 ) -> WebsiteCrawlJob:
+    group = _resolve_website_group(
+        db,
+        group_id=group_id,
+        new_group_name=new_group_name,
+        organization_id=organization_id,
+        created_by_user_id=created_by_user_id,
+    )
     exclusion = find_excluded_domain(db, website_url)
     if exclusion is not None:
         raise HTTPException(
@@ -147,11 +191,55 @@ def _create_website_crawl_job_sync(
         discovery_source=discovery_source,
         discovery_provider=discovery_provider,
     )
+    if group is not None:
+        db.add(group)
+        if website not in group.websites:
+            group.websites.append(website)
     job = WebsiteCrawlJob(website_url=website.website_url, status="queued")
     db.add(job)
     db.commit()
     db.refresh(job)
     return job
+
+
+def _resolve_website_group(
+    db: Session,
+    *,
+    group_id: UUID | None,
+    new_group_name: str | None,
+    organization_id: UUID | None,
+    created_by_user_id: UUID | None,
+) -> WebsiteGroup | None:
+    if group_id is None and new_group_name is None:
+        return None
+    if organization_id is None or created_by_user_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Sign in to assign websites to a group.",
+        )
+    if group_id is not None:
+        group = db.scalar(
+            select(WebsiteGroup).where(
+                WebsiteGroup.id == group_id,
+                WebsiteGroup.organization_id == organization_id,
+            )
+        )
+        if group is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Website group not found.",
+            )
+        return group
+    if not new_group_name or not new_group_name.strip():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Group name cannot be blank.",
+        )
+    return WebsiteGroup(
+        organization_id=organization_id,
+        created_by_user_id=created_by_user_id,
+        name=new_group_name.strip(),
+    )
 
 
 def get_website_crawl_job(

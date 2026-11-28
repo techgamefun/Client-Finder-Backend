@@ -10,8 +10,10 @@ from sqlalchemy import func, select
 
 from conftest import TestingSessionLocal
 from app.models import (
+    Website,
     WebsiteCrawl,
     WebsiteCrawlJob,
+    WebsiteGroup,
 )
 from app.services import website_crawler as app_website_crawler
 from app.services import redis_queue
@@ -226,6 +228,69 @@ def test_crawl_endpoint_queues_job_and_exposes_status(client, monkeypatch):
     with TestingSessionLocal() as db:
         assert db.scalar(select(func.count()).select_from(WebsiteCrawl)) == 0
         assert db.get(WebsiteCrawlJob, UUID(job["id"])) is not None
+
+
+def test_single_crawl_can_create_and_assign_a_website_group(client, monkeypatch):
+    async def fake_enqueue(_job_id: str) -> None:
+        return None
+
+    monkeypatch.setattr("app.services.crawl_jobs.enqueue_job", fake_enqueue)
+    response = client.post(
+        "/api/v1/crawler/crawl",
+        json={
+            "website_url": "https://grouped.example/",
+            "new_group_name": "New prospects",
+        },
+    )
+
+    assert response.status_code == 202, response.text
+    with TestingSessionLocal() as db:
+        group = db.scalar(
+            select(WebsiteGroup).where(WebsiteGroup.name == "New prospects")
+        )
+        website = db.scalar(
+            select(Website).where(Website.domain == "grouped.example")
+        )
+        assert group is not None
+        assert website is not None
+        assert website in group.websites
+
+
+def test_batch_crawl_can_add_websites_to_an_existing_group(client, monkeypatch):
+    async def fake_enqueue(_job_ids: list[str]) -> None:
+        return None
+
+    monkeypatch.setattr(
+        "app.services.crawl_jobs.enqueue_crawl_jobs",
+        fake_enqueue,
+    )
+    with TestingSessionLocal() as db:
+        group = WebsiteGroup(name="Existing prospects")
+        db.add(group)
+        db.commit()
+        group_id = group.id
+
+    response = client.post(
+        "/api/v1/crawler/crawl/batch",
+        json={
+            "website_urls": [
+                "https://first-grouped.example/",
+                "https://second-grouped.example/",
+            ],
+            "group_id": str(group_id),
+        },
+    )
+
+    assert response.status_code == 202, response.text
+    with TestingSessionLocal() as db:
+        group = db.scalar(
+            select(WebsiteGroup).where(WebsiteGroup.id == group_id)
+        )
+        assert group is not None
+        assert {website.domain for website in group.websites} == {
+            "first-grouped.example",
+            "second-grouped.example",
+        }
 
 
 def test_crawl_endpoint_reports_redis_queue_failure(client, monkeypatch):

@@ -1,5 +1,6 @@
 
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -14,6 +15,7 @@ from sqlalchemy import (
     Index,
     Integer,
     JSON,
+    Numeric,
     select,
     String,
     Table,
@@ -1283,6 +1285,12 @@ class Website(TenantOwnedMixin, Base):
         cascade="all, delete-orphan",
         order_by="desc(PageSpeedScan.scanned_at)",
     )
+    services: Mapped[list["WebsiteService"]] = relationship(
+        back_populates="website",
+        cascade="all, delete-orphan",
+        order_by="(WebsiteService.created_at, WebsiteService.id)",
+        passive_deletes=True,
+    )
 
     __table_args__ = (
         UniqueConstraint(
@@ -1306,6 +1314,105 @@ class Website(TenantOwnedMixin, Base):
             "ix_websites_organization_created_at",
             "organization_id",
             "created_at",
+        ),
+    )
+
+
+class ServiceType(Base):
+    __tablename__ = "service_types"
+
+    id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid4,
+    )
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    normalized_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+    website_services: Mapped[list["WebsiteService"]] = relationship(
+        back_populates="service_type",
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "normalized_name",
+            name="uq_service_types_normalized_name",
+        ),
+        CheckConstraint(
+            "length(name) > 0 AND length(normalized_name) > 0",
+            name="ck_service_types_name_nonempty",
+        ),
+    )
+
+
+class WebsiteService(Base):
+    __tablename__ = "website_services"
+
+    id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid4,
+    )
+    website_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("websites.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    service_type_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("service_types.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    direction: Mapped[str] = mapped_column(String(8), nullable=False)
+    amount: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    currency_code: Mapped[str | None] = mapped_column(String(3))
+    price_basis: Mapped[str | None] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+    website: Mapped[Website] = relationship(back_populates="services")
+    service_type: Mapped[ServiceType] = relationship(
+        back_populates="website_services",
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "direction IN ('offers', 'seeks')",
+            name="ck_website_services_direction",
+        ),
+        CheckConstraint(
+            "amount IS NULL OR amount >= 0",
+            name="ck_website_services_amount_nonnegative",
+        ),
+        CheckConstraint(
+            "(amount IS NULL AND currency_code IS NULL) OR "
+            "(amount IS NOT NULL AND currency_code IS NOT NULL)",
+            name="ck_website_services_amount_currency_pair",
+        ),
+        CheckConstraint(
+            "currency_code IS NULL OR length(currency_code) = 3",
+            name="ck_website_services_currency_code_length",
+        ),
+        CheckConstraint(
+            "price_basis IS NULL OR (amount IS NOT NULL AND price_basis IN "
+            "('hourly', 'per_project', 'monthly', 'yearly', 'per_unit', "
+            "'one_time'))",
+            name="ck_website_services_price_basis",
         ),
     )
 

@@ -2,7 +2,14 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    HttpUrl,
+    field_validator,
+    model_validator,
+)
 
 
 class PageClassificationSignals(BaseModel):
@@ -47,7 +54,28 @@ class CrawlPageClassification(BaseModel):
         return None if value == 0 else value
 
 
-class WebsiteCrawlRequest(BaseModel):
+class WebsiteCrawlGroupAssignment(BaseModel):
+    group_id: UUID | None = None
+    new_group_name: str | None = Field(default=None, min_length=1, max_length=160)
+
+    @field_validator("new_group_name")
+    @classmethod
+    def trim_group_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("Group name cannot be blank.")
+        return normalized
+
+    @model_validator(mode="after")
+    def choose_one_group_action(self) -> "WebsiteCrawlGroupAssignment":
+        if self.group_id is not None and self.new_group_name is not None:
+            raise ValueError("Choose an existing group or create a new one.")
+        return self
+
+
+class WebsiteCrawlRequest(WebsiteCrawlGroupAssignment):
     website_url: HttpUrl
 
 
@@ -85,7 +113,7 @@ class ManualWebsiteCrawlCompletionRequest(BaseModel):
         return list(dict.fromkeys(value.strip() for value in values if value.strip()))
 
 
-class WebsiteCrawlBatchRequest(BaseModel):
+class WebsiteCrawlBatchRequest(WebsiteCrawlGroupAssignment):
     website_urls: list[HttpUrl] = Field(min_length=1, max_length=100)
 
 

@@ -1,4 +1,5 @@
 from datetime import date, datetime
+from decimal import Decimal
 import re
 from typing import Any, Literal
 from uuid import UUID
@@ -24,11 +25,82 @@ class WebsiteHypeStatCountryDomains(BaseModel):
     domains: int
 
 
+WebsiteServiceDirection = Literal["offers", "seeks"]
+WebsiteServicePriceBasis = Literal[
+    "hourly",
+    "per_project",
+    "monthly",
+    "yearly",
+    "per_unit",
+    "one_time",
+]
+
+
+class WebsiteServiceInput(BaseModel):
+    service_type: str = Field(min_length=1, max_length=100)
+    direction: WebsiteServiceDirection
+    amount: Decimal | None = Field(
+        default=None,
+        ge=0,
+        max_digits=12,
+        decimal_places=2,
+    )
+    currency_code: str | None = None
+    price_basis: WebsiteServicePriceBasis | None = None
+
+    @field_validator("service_type")
+    @classmethod
+    def normalize_service_type(cls, value: str) -> str:
+        normalized = " ".join(value.split())
+        if not normalized:
+            raise ValueError("Service type cannot be blank.")
+        return normalized
+
+    @field_validator("currency_code")
+    @classmethod
+    def normalize_currency_code(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip().upper()
+        if not re.fullmatch(r"[A-Z]{3}", normalized):
+            raise ValueError("Currency code must be a three-letter code.")
+        return normalized
+
+    @model_validator(mode="after")
+    def require_currency_with_amount(self) -> "WebsiteServiceInput":
+        if self.amount is not None and self.currency_code is None:
+            raise ValueError("A currency code is required when an amount is set.")
+        if self.amount is None and (
+            self.currency_code is not None or self.price_basis is not None
+        ):
+            raise ValueError(
+                "Clear currency and pricing basis when amount is not set."
+            )
+        return self
+
+
+class WebsiteServicesReplace(BaseModel):
+    services: list[WebsiteServiceInput] = Field(max_length=100)
+
+
+class WebsiteServiceResponse(BaseModel):
+    id: UUID
+    service_type_id: UUID
+    service_type: str
+    direction: WebsiteServiceDirection
+    amount: Decimal | None
+    currency_code: str | None
+    price_basis: WebsiteServicePriceBasis | None
+
+
 class WebsiteResponse(BaseModel):
     id: UUID
     website_url: str
     domain: str
     emails: list[str] = Field(default_factory=list)
+    phones: list[str] = Field(default_factory=list)
+    services: list[WebsiteServiceResponse] = Field(default_factory=list)
+    outreach_from_email: str | None = None
     business_name: str | None = None
     industry: str | None = None
     city: str | None = None
