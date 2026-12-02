@@ -1016,30 +1016,8 @@ class WebsiteCrawl(TenantOwnedMixin, Base):
         String(2000),
         nullable=False,
     )
-    site_type: Mapped[str | None] = mapped_column(String(64))
-    home_page_url: Mapped[str | None] = mapped_column(String(2000))
-    home_content: Mapped[str | None] = mapped_column(Text)
-    about_page_url: Mapped[str | None] = mapped_column(String(2000))
-    about_content: Mapped[str | None] = mapped_column(Text)
-    blog_page_url: Mapped[str | None] = mapped_column(String(2000))
-    blog_content: Mapped[str | None] = mapped_column(Text)
-    service_page_url: Mapped[str | None] = mapped_column(String(2000))
-    service_content: Mapped[str | None] = mapped_column(Text)
-    contact_page_url: Mapped[str | None] = mapped_column(String(2000))
-    contact_content: Mapped[str | None] = mapped_column(Text)
-    goals_page_url: Mapped[str | None] = mapped_column(String(2000))
-    goals_content: Mapped[str | None] = mapped_column(Text)
-    classification_signals: Mapped[list[dict[str, Any]]] = mapped_column(
-        JSON,
-        nullable=False,
-        default=list,
-        server_default="[]",
-    )
-    social_links: Mapped[list[str]] = mapped_column(
-        JSON,
-        nullable=False,
-        default=list,
-    )
+    page_data_object_key: Mapped[str | None] = mapped_column(String(1024))
+    page_data_schema_version: Mapped[int | None] = mapped_column(Integer)
     source: Mapped[str] = mapped_column(
         String(20),
         nullable=False,

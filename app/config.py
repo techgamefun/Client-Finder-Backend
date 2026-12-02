@@ -55,12 +55,19 @@ class Settings(BaseSettings):
         default=None,
         validation_alias="WEB_CRAWLER_SERVICE_URLS",
     )
-    crawler_service_shared_token: str | None = Field(
-        default=None,
-        validation_alias="CRAWLER_SERVICE_SHARED_TOKEN",
-    )
     upstash_redis_rest_url: str | None = None
     upstash_redis_rest_token: str | None = None
+    b2_s3_endpoint: str | None = Field(
+        default=None,
+        validation_alias="B2_S3_ENDPOINT",
+    )
+    b2_key_id: str | None = Field(default=None, validation_alias="B2_KEY_ID")
+    b2_app_key: str | None = Field(default=None, validation_alias="B2_APP_KEY")
+    b2_region: str | None = Field(default=None, validation_alias="B2_REGION")
+    b2_bucket_name: str | None = Field(
+        default=None,
+        validation_alias="B2_BUCKET_NAME",
+    )
     cloudinary_cloud_name: str | None = None
     cloudinary_api_key: str | None = None
     cloudinary_api_secret: str | None = None

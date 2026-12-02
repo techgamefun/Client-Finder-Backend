@@ -16,6 +16,12 @@ from app.models import WebsiteCrawl
 from app.schemas.website_crawl import CrawlPageClassification
 from app.services.application_settings import get_crawl_settings
 from app.services.contact_import import add_crawl_contacts
+from app.services.crawl_storage import (
+    CRAWL_DOCUMENT_SCHEMA_VERSION,
+    load_crawl_document,
+    remove_relational_crawl_fields,
+    stage_crawl_document,
+)
 from app.services.public_url import _normalize_website_url
 from app.services.website_registry import upsert_website
 
@@ -182,36 +188,16 @@ def _persist_crawl(
             if crawl is None:
                 crawl = WebsiteCrawl(website_url=data.website_url)
                 db.add(crawl)
+                db.flush()
 
-            if data.site_type is not None:
-                crawl.site_type = data.site_type
             crawl.source = "crawler"
-            crawl.home_page_url = data.home_page_url
-            crawl.home_content = data.home_content
-            crawl.about_page_url = data.about_page_url
-            crawl.about_content = data.about_content
-            crawl.blog_page_url = data.blog_page_url
-            crawl.blog_content = data.blog_content
-            crawl.service_page_url = data.service_page_url
-            crawl.service_content = data.service_content
-            crawl.contact_page_url = data.contact_page_url
-            crawl.contact_content = data.contact_content
-            crawl.goals_page_url = data.goals_page_url
-            crawl.goals_content = data.goals_content
-            if data.pages:
-                page_signals = [
-                    page.model_dump(mode="json", exclude_none=True)
-                    for page in data.pages
-                ]
-                crawl.classification_signals = page_signals
-            crawl.social_links = data.social_links
             crawl.crawled_at = datetime.now(timezone.utc)
             website = upsert_website(
                 db,
                 registry_website_url or crawl.website_url,
                 discovery_source=discovery_source,
                 discovery_provider=discovery_provider,
-                category=crawl.site_type,
+                category=data.site_type,
                 crawl_id=crawl.id,
                 language=data.language,
             )
@@ -219,6 +205,10 @@ def _persist_crawl(
             if data.website_topics and not website.site_topic:
                 website.site_topic = data.website_topics
             db.flush()
+            document = data.model_dump(mode="json")
+            document["schema_version"] = CRAWL_DOCUMENT_SCHEMA_VERSION
+            remove_relational_crawl_fields(document)
+            stage_crawl_document(db, crawl, document)
             db.commit()
             db.refresh(crawl)
             return crawl
@@ -238,6 +228,10 @@ def get_website_crawl(website_url: str, db: Session) -> WebsiteCrawl | None:
     return db.scalar(
         select(WebsiteCrawl).where(WebsiteCrawl.website_url == canonical_url)
     )
+
+
+def get_crawl_document(crawl: WebsiteCrawl) -> dict[str, object]:
+    return load_crawl_document(crawl.page_data_object_key)
 
 
 async def crawl_and_persist(

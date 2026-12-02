@@ -1,7 +1,7 @@
 from sqlalchemy import select
 
 from app.models import Contact, Website, WebsiteCrawl
-from app.schemas.website_crawl import WebsiteCrawlResponse
+from app.services.crawl_storage import load_crawl_document, load_crawl_response
 from app.services.website_crawler import CrawlData, _persist_crawl
 from conftest import TestingSessionLocal
 
@@ -49,7 +49,7 @@ def test_persist_crawl_stores_home_blog_and_service_pages(client):
 
     with TestingSessionLocal() as db:
         crawl = _persist_crawl(data, db)
-        response = WebsiteCrawlResponse.model_validate(crawl)
+        response = load_crawl_response(crawl)
         website = db.scalar(
             select(Website).where(Website.website_url == data.website_url)
         )
@@ -65,6 +65,14 @@ def test_persist_crawl_stores_home_blog_and_service_pages(client):
     assert website is not None
     assert website.language == "fr-CA"
     assert website.site_topic == ["real estate", "property management"]
+    document = load_crawl_document(crawl.page_data_object_key)
+    assert not {
+        "site_type",
+        "website_topics",
+        "language",
+        "emails",
+        "phones",
+    }.intersection(document)
 
 
 def test_persist_crawl_saves_contacts_without_copying_them_to_crawl(client):
@@ -89,7 +97,7 @@ def test_persist_crawl_saves_contacts_without_copying_them_to_crawl(client):
             phones=["+1 (555) 0100", "15550100"],
         )
         crawl = _persist_crawl(data, db)
-        response = WebsiteCrawlResponse.model_validate(crawl)
+        response = load_crawl_response(crawl)
         _persist_crawl(data, db)
         contacts = db.scalars(
             select(Contact).where(Contact.website_id == website_id)
@@ -97,6 +105,9 @@ def test_persist_crawl_saves_contacts_without_copying_them_to_crawl(client):
 
     assert not hasattr(response, "emails")
     assert not hasattr(response, "phones")
+    document = load_crawl_document(crawl.page_data_object_key)
+    assert "emails" not in document
+    assert "phones" not in document
     assert len(contacts) == 2
     assert {contact.business_email for contact in contacts if contact.business_email} == {
         "hello@example.com",
@@ -177,14 +188,15 @@ def test_persist_crawl_stores_classification_signals(client):
 
     with TestingSessionLocal() as db:
         crawl = _persist_crawl(data, db)
-        response = WebsiteCrawlResponse.model_validate(crawl)
+        response = load_crawl_response(crawl)
 
-    assert len(crawl.classification_signals) == 1
-    assert crawl.classification_signals[0]["url"] == (
+    document = load_crawl_document(crawl.page_data_object_key)
+    assert len(document["pages"]) == 1
+    assert document["pages"][0]["url"] == (
         "https://example.com/products/widget"
     )
     assert (
-        crawl.classification_signals[0]["classification_signals"]["og_type"]
+        document["pages"][0]["classification_signals"]["og_type"]
         == "website"
     )
     assert response.classification_signals[0].url == (
@@ -250,7 +262,7 @@ def test_persist_crawl_keeps_http_diagnostics_for_pages_without_signals(client):
 
     with TestingSessionLocal() as db:
         crawl = _persist_crawl(data, db)
-        response = WebsiteCrawlResponse.model_validate(crawl)
+        response = load_crawl_response(crawl)
 
     assert response.classification_signals[0].status_code == 200
     assert response.classification_signals[1].status_code == 404
@@ -274,13 +286,18 @@ def test_persist_crawl_preserves_site_type_if_older_crawler_omits_it(client):
     )
 
     with TestingSessionLocal() as db:
-        crawl = WebsiteCrawl(
+        website = Website(
             website_url=data.website_url,
-            site_type="news_editorial",
+            domain="example.com",
+            category="news_editorial",
         )
-        db.add(crawl)
+        db.add(website)
         db.commit()
 
         updated = _persist_crawl(data, db)
+        updated_website = db.scalar(
+            select(Website).where(Website.website_url == data.website_url)
+        )
 
-    assert updated.site_type == "news_editorial"
+    assert updated_website is not None
+    assert updated_website.category == "news_editorial"

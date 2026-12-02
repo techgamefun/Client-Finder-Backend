@@ -4,13 +4,14 @@ from typing import Any, Literal
 
 import httpx
 
-from app.config import settings
 from app.http_clients import async_http_client
 
 
 logger = logging.getLogger(__name__)
 
 _BATCH_SIZE = 50
+_MAX_RESPONSE_BYTES = 16 << 20
+_HYPESTAT_DOMAINS_URL = "https://api.hypestat.com/v1/domains"
 _STATUSES = Literal[
     "succeeded",
     "queued",
@@ -37,31 +38,20 @@ async def fetch_hypestat_profiles(
         detail = "HypeStat API key is not configured in Settings."
         logger.warning("HypeStat lookup skipped: %s", detail)
         return _failed_results(domains, detail)
-    if not settings.crawler_service_shared_token:
-        detail = "Crawler service shared token is not configured."
-        logger.warning("HypeStat lookup skipped: %s", detail)
-        return _failed_results(domains, detail)
-
-    service_url = (
-        f"{settings.crawler_service_url.rstrip('/')}/hypestat/domains"
-    )
     results: dict[str, HypeStatFetchResult] = {}
     async with async_http_client(timeout=30.0) as client:
         for offset in range(0, len(domains), _BATCH_SIZE):
             batch = domains[offset : offset + _BATCH_SIZE]
             try:
-                response = await client.post(
-                    service_url,
-                    json={"domains": batch},
+                response = await client.get(
+                    _HYPESTAT_DOMAINS_URL,
+                    params={"list": ",".join(batch)},
                     headers={
-                        "X-HypeStat-API-Key": api_key,
-                        "X-Crawler-Service-Token": (
-                            settings.crawler_service_shared_token
-                        ),
+                        "Authorization": f"Bearer {api_key}",
                     },
                 )
             except httpx.TimeoutException:
-                detail = "Crawler service timed out during HypeStat lookup."
+                detail = "HypeStat request timed out."
                 logger.warning(
                     "HypeStat lookup failed for %d domains: %s",
                     len(batch),
@@ -70,7 +60,7 @@ async def fetch_hypestat_profiles(
                 results.update(_failed_results(batch, detail))
                 continue
             except httpx.RequestError as exc:
-                detail = "Crawler service is unavailable for HypeStat lookup."
+                detail = "Could not reach HypeStat."
                 logger.warning(
                     "HypeStat lookup failed for %d domains: %s (%s)",
                     len(batch),
@@ -80,10 +70,20 @@ async def fetch_hypestat_profiles(
                 results.update(_failed_results(batch, detail))
                 continue
 
+            if len(response.content) > _MAX_RESPONSE_BYTES:
+                detail = "HypeStat response exceeded the size limit."
+                logger.warning(
+                    "HypeStat lookup failed for %d domains: %s",
+                    len(batch),
+                    detail,
+                )
+                results.update(_failed_results(batch, detail))
+                continue
+
             try:
                 body = response.json()
             except ValueError:
-                detail = "Crawler service returned invalid HypeStat JSON."
+                detail = "HypeStat returned invalid JSON."
                 logger.warning(
                     "HypeStat lookup failed for %d domains: %s",
                     len(batch),
@@ -103,7 +103,7 @@ async def fetch_hypestat_profiles(
                 continue
 
             if not isinstance(body, dict):
-                detail = "Crawler service returned an invalid HypeStat response."
+                detail = "HypeStat returned an invalid response."
                 logger.warning(
                     "HypeStat lookup failed for %d domains: %s",
                     len(batch),
@@ -115,7 +115,7 @@ async def fetch_hypestat_profiles(
             data = body.get("data")
             entries = data.get("domains") if isinstance(data, dict) else None
             if not isinstance(entries, list):
-                detail = "Crawler service returned an invalid HypeStat response."
+                detail = "HypeStat returned an invalid response."
                 logger.warning(
                     "HypeStat lookup failed for %d domains: %s",
                     len(batch),

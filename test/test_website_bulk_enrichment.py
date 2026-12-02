@@ -88,10 +88,6 @@ def test_bulk_hypestat_queues_missing_profiles_and_skips_active_or_complete(
 ):
     _save_provider_key("hypestat")
     monkeypatch.setattr(
-        "app.config.settings.crawler_service_shared_token",
-        "test-crawler-token",
-    )
-    monkeypatch.setattr(
         "app.services.website_hypestat_jobs.push_hypestat_fetch_jobs",
         _no_enqueue,
     )

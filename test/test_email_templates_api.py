@@ -19,7 +19,11 @@ from app.models import (
 from app.services import gmail
 from app.api import email_templates as email_templates_api
 from app.api import settings as settings_api
-from conftest import TestingSessionLocal, create_invited_member
+from conftest import (
+    TestingSessionLocal,
+    create_invited_member,
+    store_test_crawl_document,
+)
 
 
 def _session_ids(client):
@@ -43,11 +47,15 @@ def _create_website_with_contact(organization_id, *, email="jane@example.test"):
         crawl = WebsiteCrawl(
             organization_id=organization_id,
             website_url="https://example.test",
-            home_content="We build useful products.",
-            about_content="A locally owned manufacturer.",
         )
         db.add_all([website, crawl])
         db.flush()
+        store_test_crawl_document(
+            db,
+            crawl,
+            home_content="We build useful products.",
+            about_content="A locally owned manufacturer.",
+        )
         website.crawl_id = crawl.id
         contact = Contact(
             organization_id=organization_id,

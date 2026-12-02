@@ -66,10 +66,9 @@ def test_parse_bulk_response_reports_missing_domains():
     )
 
 
-def test_fetch_profiles_forwards_settings_key_only_to_crawler_service(
-    monkeypatch,
-):
+def test_fetch_profiles_calls_hypestat_directly(monkeypatch):
     received_headers = {}
+    received_url = None
     response_body = {
         "data": {
             "domains": [
@@ -84,6 +83,8 @@ def test_fetch_profiles_forwards_settings_key_only_to_crawler_service(
     }
 
     def handle_request(request):
+        nonlocal received_url
+        received_url = request.url
         received_headers.update(request.headers)
         return httpx.Response(200, json=response_body)
 
@@ -96,12 +97,6 @@ def test_fetch_profiles_forwards_settings_key_only_to_crawler_service(
             timeout=timeout,
         ),
     )
-    monkeypatch.setattr(
-        hypestat.settings,
-        "crawler_service_shared_token",
-        "test-shared-token",
-    )
-
     results = asyncio.run(
         hypestat.fetch_hypestat_profiles(
             ["known.example"],
@@ -110,8 +105,14 @@ def test_fetch_profiles_forwards_settings_key_only_to_crawler_service(
     )
 
     assert results["known.example"].status == "succeeded"
-    assert received_headers["x-hypestat-api-key"] == "test-hypestat-api-key"
-    assert received_headers["x-crawler-service-token"] == "test-shared-token"
+    assert received_url is not None
+    assert str(received_url) == (
+        "https://api.hypestat.com/v1/domains?list=known.example"
+    )
+    assert received_headers["authorization"] == (
+        "Bearer test-hypestat-api-key"
+    )
+    assert "x-crawler-service-token" not in received_headers
 
 
 def test_hypestat_usage_endpoint_returns_official_usage(client, monkeypatch):

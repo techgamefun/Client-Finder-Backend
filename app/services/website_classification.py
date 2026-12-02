@@ -1,4 +1,5 @@
 import json
+from typing import Any
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -14,6 +15,7 @@ from app.http_clients import async_http_client
 from app.models import Website
 from app.schemas.website import WebsiteReclassificationBatchResponse
 from app.schemas.website_crawl import CrawlPageClassification
+from app.services.crawl_storage import load_crawl_document
 from app.services.website_registry import page_type_from_crawl_category
 
 
@@ -85,7 +87,10 @@ def _load_saved_classification_payload(
             detail="This website has no saved crawl data to classify.",
         )
 
-    payload = _saved_classification_payload(website)
+    payload = _saved_classification_payload(
+        website,
+        load_crawl_document(website.crawl.page_data_object_key),
+    )
     if payload is None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -189,7 +194,13 @@ def _load_unclassified_classification_payloads(
     payloads: list[dict[str, object]] = []
     skipped_count = 0
     for website in eligible:
-        payload = _saved_classification_payload(website)
+        if website.crawl is None:
+            skipped_count += 1
+            continue
+        payload = _saved_classification_payload(
+            website,
+            load_crawl_document(website.crawl.page_data_object_key),
+        )
         if payload is None:
             skipped_count += 1
             continue
@@ -279,24 +290,27 @@ async def _post_classifier(path: str, payload: dict[str, object]) -> httpx.Respo
 
 def _saved_classification_payload(
     website: Website,
+    document: dict[str, Any],
 ) -> dict[str, object] | None:
-    crawl = website.crawl
-    if crawl is None:
+    raw_pages = document.get("pages")
+    if not isinstance(raw_pages, list):
         return None
     pages = [
         CrawlPageClassification.model_validate(page)
-        for page in crawl.classification_signals or []
+        for page in raw_pages
     ]
+    home_page_url = document.get("home_page_url")
     page = _homepage_classification(
         pages,
         website.website_url,
-        crawl.home_page_url,
+        home_page_url if isinstance(home_page_url, str) else None,
     )
     if page is None or page.classification_signals is None:
         return None
+    body_text = document.get("home_content")
     return {
         "website_url": page.url,
-        "body_text": crawl.home_content or "",
+        "body_text": body_text if isinstance(body_text, str) else "",
         "signals": page.classification_signals.model_dump(mode="json"),
     }
 

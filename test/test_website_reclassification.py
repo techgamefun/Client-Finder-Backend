@@ -5,7 +5,13 @@ from sqlalchemy import select
 
 from conftest import TestingSessionLocal
 from app.models import Website, WebsiteCrawl, WebsiteCrawlJob
+from app.services.crawl_storage import (
+    CRAWL_DOCUMENT_SCHEMA_VERSION,
+    load_crawl_document,
+    stage_crawl_document,
+)
 from app.services import website_classification
+from conftest import store_test_crawl_document
 
 
 def test_reclassify_website_uses_saved_homepage_without_creating_crawl(
@@ -15,30 +21,39 @@ def test_reclassify_website_uses_saved_homepage_without_creating_crawl(
     with TestingSessionLocal() as db:
         crawl = WebsiteCrawl(
             website_url="https://saved.example/",
-            site_type="saas_corporate_marketing",
-            home_page_url="https://saved.example/",
-            home_content="Property management software for rental homes.",
-            classification_signals=[
-                {
-                    "url": "https://saved.example/about",
-                    "classification_signals": {"page_title": "About us"},
-                },
-                {
-                    "url": "https://saved.example/",
-                    "classification_signals": {
-                        "page_title": "Saved homepage",
-                        "heading_texts": ["Homepage heading"],
-                    },
-                },
-            ],
         )
         db.add(crawl)
         db.flush()
+        stage_crawl_document(
+            db,
+            crawl,
+            {
+                "schema_version": CRAWL_DOCUMENT_SCHEMA_VERSION,
+                "website_url": crawl.website_url,
+                "home_page_url": crawl.website_url,
+                "home_content": (
+                    "Property management software for rental homes."
+                ),
+                "pages": [
+                    {
+                        "url": "https://saved.example/about",
+                        "classification_signals": {"page_title": "About us"},
+                    },
+                    {
+                        "url": "https://saved.example/",
+                        "classification_signals": {
+                            "page_title": "Saved homepage",
+                            "heading_texts": ["Homepage heading"],
+                        },
+                    },
+                ],
+            },
+        )
         website = Website(
             website_url=crawl.website_url,
             domain="saved.example",
             crawl_id=crawl.id,
-            category=crawl.site_type,
+            category="saas_corporate_marketing",
             page_type="other",
             site_topic=["old topic"],
             classification_manual=True,
@@ -103,7 +118,9 @@ def test_reclassify_website_uses_saved_homepage_without_creating_crawl(
     assert updated_website.classification_manual is False
     assert unchanged_crawl is not None
     assert unchanged_crawl.crawled_at == crawled_at
-    assert unchanged_crawl.home_content == (
+    assert load_crawl_document(unchanged_crawl.page_data_object_key)[
+        "home_content"
+    ] == (
         "Property management software for rental homes."
     )
     assert crawl_jobs == []
@@ -137,39 +154,15 @@ def test_bulk_reclassifies_unclassified_or_empty_topic_websites(
     with TestingSessionLocal() as db:
         missing_type_crawl = WebsiteCrawl(
             website_url="https://missing-type.example/",
-            home_page_url="https://missing-type.example/",
-            home_content="Saved homepage for the missing type.",
-            classification_signals=[
-                {
-                    "url": "https://missing-type.example/",
-                    "classification_signals": {"page_title": "Missing type"},
-                },
-            ],
         )
         missing_topic_crawl = WebsiteCrawl(
             website_url="https://missing-topic.example/",
-            home_page_url="https://missing-topic.example/",
-            home_content="Saved homepage for the missing topic.",
-            classification_signals=[
-                {
-                    "url": "https://missing-topic.example/",
-                    "classification_signals": {"page_title": "Missing topic"},
-                },
-            ],
         )
         complete_crawl = WebsiteCrawl(
             website_url="https://complete.example/",
-            home_page_url="https://complete.example/",
-            classification_signals=[
-                {
-                    "url": "https://complete.example/",
-                    "classification_signals": {"page_title": "Complete"},
-                },
-            ],
         )
         missing_signals_crawl = WebsiteCrawl(
             website_url="https://missing-signals.example/",
-            home_page_url="https://missing-signals.example/",
         )
         db.add_all(
             [
@@ -180,6 +173,42 @@ def test_bulk_reclassifies_unclassified_or_empty_topic_websites(
             ]
         )
         db.flush()
+        store_test_crawl_document(
+            db,
+            missing_type_crawl,
+            home_page_url=missing_type_crawl.website_url,
+            home_content="Saved homepage for the missing type.",
+            pages=[
+                {
+                    "url": "https://missing-type.example/",
+                    "classification_signals": {"page_title": "Missing type"},
+                },
+            ],
+        )
+        store_test_crawl_document(
+            db,
+            missing_topic_crawl,
+            home_page_url=missing_topic_crawl.website_url,
+            home_content="Saved homepage for the missing topic.",
+            pages=[
+                {
+                    "url": "https://missing-topic.example/",
+                    "classification_signals": {"page_title": "Missing topic"},
+                },
+            ],
+        )
+        store_test_crawl_document(
+            db,
+            complete_crawl,
+            home_page_url=complete_crawl.website_url,
+            pages=[
+                {
+                    "url": "https://complete.example/",
+                    "classification_signals": {"page_title": "Complete"},
+                },
+            ],
+        )
+        store_test_crawl_document(db, missing_signals_crawl)
         missing_type = Website(
             website_url=missing_type_crawl.website_url,
             domain="missing-type.example",

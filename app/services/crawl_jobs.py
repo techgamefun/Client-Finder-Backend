@@ -20,6 +20,7 @@ from app.schemas.website_crawl import (
 )
 from app.services.normalization import normalize_domain
 from app.services.excluded_domains import find_excluded_domain
+from app.services.crawl_storage import load_crawl_response
 from app.services.redis_queue import (
     RedisQueueError,
     enqueue_crawl_jobs,
@@ -264,7 +265,11 @@ def get_website_crawl_job(
         updated_at=job.updated_at,
         started_at=job.started_at,
         completed_at=job.completed_at,
-        result=job.crawl,
+        result=(
+            load_crawl_response(job.crawl)
+            if job.crawl is not None
+            else None
+        ),
     )
 
 
@@ -481,7 +486,11 @@ def list_website_crawl_jobs(
                 updated_at=job.updated_at,
                 started_at=job.started_at,
                 completed_at=job.completed_at,
-                result=job.crawl,
+                result=(
+                    load_crawl_response(job.crawl)
+                    if job.crawl is not None
+                    else None
+                ),
             )
             for job in jobs
         ],

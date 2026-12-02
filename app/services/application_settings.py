@@ -5,7 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.config import settings
+
 from app.models import (
     ApplicationSettings,
     UserProviderCredential,
@@ -155,9 +155,6 @@ def get_application_settings(db: Session) -> ApplicationSettingsResponse:
         groq_configured=bool(get_user_provider_api_key(db, "groq")),
         hypestat_auto_fetch_enabled=(
             row.hypestat_auto_fetch_enabled if row is not None else True
-        ),
-        hypestat_service_auth_configured=bool(
-            settings.crawler_service_shared_token
         ),
         selected_discovery_tools=get_selected_discovery_tools(db),
         tavily_default_search_depth=(

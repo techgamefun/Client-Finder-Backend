@@ -95,13 +95,13 @@ app/main.py                 FastAPI app, router registration, health check
   `PageSpeedScan`, `WebsiteCrawl`, `Website`, `WebsiteCrawlJob`,
   `WebsiteCorpusAnalysis`, `ApplicationSettings`, `DiscoveryProviderJob`,
   `EmailCampaign`, and `EmailCampaignRecipient` tables.
-- `WebsiteCrawl.site_type` stores the crawler's detected website type with the
-  extracted crawl data. The separate topic classifier fills `Website.site_topic`
-  when it is still empty. The `classification_signals` JSON column preserves
-  bounded, per-page metadata, schema types, DOM counts, navigation/CTA text,
-  URL patterns, matched metadata, URL, and body classification terms, plus
-  each attempted page's HTTP status and error detail when available. Pages
-  without classification signals are retained when they have crawl diagnostics.
+- `WebsiteCrawl` stores crawl identity, status, timestamps, and a versioned
+  Backblaze B2 object pointer. The gzip-compressed JSON object is the source of
+  truth for extracted page text and per-page classification signals, including
+  HTTP status and error details for attempted pages. PostgreSQL no longer stores
+  a second copy of this crawl payload. Website registry/category/topic/language
+  and normalized contact records remain relational data for filtering and
+  application workflows.
 - `Website` is the all-sites registry. It tracks discovery source/provider,
   detected crawl category, page type, site topic, and an optional crawl link.
   Listing sites are identified by `page_type="business_listing"`; discovery

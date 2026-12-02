@@ -7,7 +7,6 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from app.config import settings
 from app.models import (
     Website,
     WebsiteHypeStatFetchJob,
@@ -319,12 +318,6 @@ def _queue_missing_website_hypestat_profiles(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="HypeStat is not configured. Add your API key in Settings.",
         )
-    if not settings.crawler_service_shared_token:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="The crawler service is not configured for HypeStat.",
-        )
-
     website_ids = [website.id for website in websites]
     profiles = {
         profile.website_id: profile

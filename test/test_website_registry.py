@@ -4,7 +4,7 @@ from uuid import uuid4
 
 from sqlalchemy import select, update
 
-from conftest import TestingSessionLocal
+from conftest import TestingSessionLocal, store_test_crawl_document
 from app.models import (
     Contact,
     ExcludedDomain,
@@ -33,7 +33,6 @@ def test_websites_endpoint_returns_domain_and_crawl_details(client):
     with TestingSessionLocal() as db:
         crawl = WebsiteCrawl(
             website_url="https://example.com/",
-            site_type="saas_corporate_marketing",
         )
         db.add(crawl)
         db.flush()
@@ -41,7 +40,7 @@ def test_websites_endpoint_returns_domain_and_crawl_details(client):
             website_url=crawl.website_url,
             domain="example.com",
             crawl_id=crawl.id,
-            category=crawl.site_type,
+            category="saas_corporate_marketing",
             discovery_source="tavily",
             discovery_provider="tavily",
         )
@@ -470,7 +469,6 @@ def test_website_registry_page_includes_current_user_domain_rating(client):
         for domain in ("ahrefs-dr.example", "no-ahrefs-dr.example"):
             crawl = WebsiteCrawl(
                 website_url=f"https://{domain}/",
-                site_type="saas_corporate_marketing",
             )
             db.add(crawl)
             db.flush()
@@ -719,9 +717,14 @@ def test_website_registry_page_filters_and_paginates_on_the_backend(client):
         ]:
             crawl = WebsiteCrawl(
                 website_url=f"https://{domain}/",
-                site_type="saas_corporate_marketing",
-                classification_signals=(
-                    [
+            )
+            db.add(crawl)
+            db.flush()
+            if domain == "alpha.example":
+                store_test_crawl_document(
+                    db,
+                    crawl,
+                    pages=[
                         {
                             "url": f"https://{domain}/",
                             "classification_signals": {
@@ -729,13 +732,8 @@ def test_website_registry_page_filters_and_paginates_on_the_backend(client):
                                 "heading_texts": ["Business"],
                             },
                         }
-                    ]
-                    if domain == "alpha.example"
-                    else []
-                ),
-            )
-            db.add(crawl)
-            db.flush()
+                    ],
+                )
             website = Website(
                 website_url=crawl.website_url,
                 domain=domain,
@@ -1128,7 +1126,6 @@ def test_website_registry_hides_excluded_domains_without_deleting_them(client):
         ]:
             crawl = WebsiteCrawl(
                 website_url=f"https://{domain}/",
-                site_type="saas_corporate_marketing",
             )
             db.add(crawl)
             db.flush()
@@ -1247,13 +1244,19 @@ def test_website_detail_includes_crawl_content_signals_and_job_history(client):
     with TestingSessionLocal() as db:
         crawl = WebsiteCrawl(
             website_url="https://detail.example/",
+        )
+        db.add(crawl)
+        db.flush()
+        store_test_crawl_document(
+            db,
+            crawl,
             site_type="ecommerce_retail",
             home_page_url="https://detail.example/",
             home_content="Welcome to the store.",
             about_page_url="https://detail.example/about",
             about_content="About the store.",
             social_links=["https://social.example/detail"],
-            classification_signals=[
+            pages=[
                 {
                     "url": "https://detail.example/",
                     "rendering_mode": "chromium",
@@ -1265,13 +1268,11 @@ def test_website_detail_includes_crawl_content_signals_and_job_history(client):
                 },
             ],
         )
-        db.add(crawl)
-        db.flush()
         website = Website(
             website_url=crawl.website_url,
             domain="detail.example",
             crawl_id=crawl.id,
-            category=crawl.site_type,
+            category="ecommerce_retail",
             page_type="ecommerce",
             site_topic=["home goods"],
             language="en",

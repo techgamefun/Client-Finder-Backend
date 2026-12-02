@@ -13,6 +13,7 @@ from app.models import (
     WebsiteCrawlJob,
     WebsiteHypeStatFetchJob,
 )
+from app.services.crawl_storage import load_crawl_document
 from app.services import manual_website_completion
 from app.services.website_crawler import CrawlData, _persist_crawl
 
@@ -113,8 +114,13 @@ def test_manual_completion_saves_data_and_queues_configured_enrichment(
         crawl = db.get(WebsiteCrawl, job.crawl_id)
         assert crawl is not None
         assert crawl.source == "manual"
-        assert crawl.site_type == "B2B SaaS"
-        assert crawl.home_content == "Reporting tools for growing teams."
+        document = load_crawl_document(crawl.page_data_object_key)
+        assert "site_type" not in document
+        assert "website_topics" not in document
+        assert "language" not in document
+        assert "emails" not in document
+        assert "phones" not in document
+        assert document["home_content"] == "Reporting tools for growing teams."
 
         website = db.scalar(
             select(Website).where(Website.domain == "manual.example")

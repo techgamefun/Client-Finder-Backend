@@ -119,7 +119,6 @@ class ApplicationSettingsResponse(BaseModel):
     octoparse_key_source: str
     hypestat_configured: bool
     hypestat_auto_fetch_enabled: bool
-    hypestat_service_auth_configured: bool
     pagespeed_configured: bool
     pagespeed_key_source: str
     ahrefs_configured: bool

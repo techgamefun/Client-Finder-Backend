@@ -16,7 +16,6 @@ def test_website_analytics_aggregates_all_sites_and_latest_pagespeed(client):
     with TestingSessionLocal() as db:
         crawl = WebsiteCrawl(
             website_url="https://crawled.example/",
-            site_type="saas_corporate_marketing",
             crawled_at=now,
         )
         db.add(crawl)
@@ -196,7 +195,6 @@ def test_website_analytics_excludes_corpus_terms_from_older_crawl(client):
     with TestingSessionLocal() as db:
         crawl = WebsiteCrawl(
             website_url="https://stale.example/",
-            site_type="saas_corporate_marketing",
             crawled_at=now,
         )
         db.add(crawl)

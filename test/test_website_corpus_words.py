@@ -8,7 +8,7 @@ from app.models import (
     WebsiteCorpusAnalysisJob,
     WebsiteCrawl,
 )
-from conftest import TestingSessionLocal
+from conftest import TestingSessionLocal, store_test_crawl_document
 
 
 def _create_crawled_website(
@@ -20,7 +20,14 @@ def _create_crawled_website(
     website_url = f"https://{domain}/"
     crawl = WebsiteCrawl(
         website_url=website_url,
-        classification_signals=[
+        crawled_at=crawled_at,
+    )
+    db.add(crawl)
+    db.flush()
+    store_test_crawl_document(
+        db,
+        crawl,
+        pages=[
             {
                 "url": website_url,
                 "classification_signals": {
@@ -29,10 +36,7 @@ def _create_crawled_website(
                 },
             },
         ],
-        crawled_at=crawled_at,
     )
-    db.add(crawl)
-    db.flush()
     website = Website(
         website_url=website_url,
         domain=domain,

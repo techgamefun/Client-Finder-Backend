@@ -22,6 +22,11 @@ from app.schemas.website_crawl import (
     ManualWebsiteCrawlCompletionResponse,
 )
 from app.services.contact_import import add_crawl_contacts
+from app.services.crawl_storage import (
+    CRAWL_DOCUMENT_SCHEMA_VERSION,
+    remove_relational_crawl_fields,
+    stage_crawl_document,
+)
 from app.services.application_settings import (
     get_hypestat_settings,
     get_user_provider_api_key,
@@ -112,28 +117,18 @@ def _complete_failed_website_crawl_manually(
             db.add(crawl)
 
         crawl.source = "manual"
-        crawl.site_type = payload.site_type
-        for field in (
-            "home_page_url",
-            "home_content",
-            "about_page_url",
-            "about_content",
-            "blog_page_url",
-            "blog_content",
-            "service_page_url",
-            "service_content",
-            "contact_page_url",
-            "contact_content",
-            "goals_page_url",
-            "goals_content",
-        ):
-            value = getattr(payload, field)
-            if value is not None:
-                setattr(crawl, field, str(value) if field.endswith("_url") else value)
-        if payload.social_links:
-            crawl.social_links = [str(link) for link in payload.social_links]
         crawl.crawled_at = now
         db.flush()
+        document = payload.model_dump(mode="json")
+        document.update(
+            {
+                "schema_version": CRAWL_DOCUMENT_SCHEMA_VERSION,
+                "website_url": website.website_url,
+                "pages": [],
+            }
+        )
+        remove_relational_crawl_fields(document)
+        stage_crawl_document(db, crawl, document)
 
         website.crawl_id = crawl.id
         add_crawl_contacts(website, payload.emails, payload.phones)

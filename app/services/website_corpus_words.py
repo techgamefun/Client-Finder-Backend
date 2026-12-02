@@ -30,7 +30,6 @@ def get_website_corpus_words(
         select(
             Website.id,
             Website.domain,
-            WebsiteCrawl.classification_signals,
             WebsiteCrawl.crawled_at,
         )
         .join(WebsiteCrawl, Website.crawl_id == WebsiteCrawl.id)

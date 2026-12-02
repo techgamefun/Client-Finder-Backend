@@ -21,7 +21,7 @@ TAVILY_API_KEY = "tvly-test-secret"
 def test_settings_read_and_edit_are_public(client):
     settings_response = client.get("/api/v1/settings")
     assert settings_response.status_code == 200
-    assert "hypestat_service_auth_configured" in settings_response.json()
+    assert "hypestat_service_auth_configured" not in settings_response.json()
 
     response = client.put(
         "/api/v1/settings",
@@ -62,9 +62,6 @@ def test_settings_save_stores_key_and_returns_usage(client, monkeypatch):
         "octoparse_key_source": "unset",
         "hypestat_configured": False,
         "hypestat_auto_fetch_enabled": True,
-        "hypestat_service_auth_configured": bool(
-            settings.crawler_service_shared_token
-        ),
         "pagespeed_configured": False,
         "pagespeed_key_source": "unset",
         "ahrefs_configured": False,

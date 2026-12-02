@@ -105,6 +105,10 @@ from app.services.website_registry_query import (
     get_website_registry_page,
 )
 from app.services.website_analytics import build_website_analytics
+from app.services.crawl_storage import (
+    load_crawl_document,
+    load_crawl_response,
+)
 from app.tenant_context import TenantContext
 
 
@@ -497,7 +501,6 @@ def list_website_registry_page(
                 pagespeed_mobile=pagespeed_scans.get(website.id, {}).get(
                     "mobile",
                 ),
-                include_crawl_signals=False,
                 include_created_by=False,
                 outreach_from_email=outreach_senders.get(website.id),
             )
@@ -707,7 +710,16 @@ async def reclassify_website(
 ) -> WebsiteResponse:
     website = await reclassify_saved_website(website_id, db)
     crawl_job_status = _crawl_job_statuses(db, [website]).get(website.website_url)
-    return _website_response(website, crawl_job_status)
+    document = (
+        load_crawl_document(website.crawl.page_data_object_key)
+        if website.crawl is not None
+        else None
+    )
+    return _website_response(
+        website,
+        crawl_job_status,
+        crawl_signals=_crawl_signals(document),
+    )
 
 
 @router.get("/{website_id}", response_model=WebsiteDetailResponse)
@@ -747,14 +759,23 @@ def get_website_detail(
     ).all()
     crawl_job_status = crawl_jobs[0].status if crawl_jobs else None
     ahrefs_metrics = get_cached_website_ahrefs_metrics(website.id, db)
+    crawl_document = (
+        load_crawl_document(website.crawl.page_data_object_key)
+        if website.crawl is not None
+        else None
+    )
     return WebsiteDetailResponse(
-        website=_website_response(website, crawl_job_status),
+        website=_website_response(
+            website,
+            crawl_job_status,
+            crawl_signals=_crawl_signals(crawl_document),
+        ),
         contacts=[
             WebsiteContactResponse.model_validate(contact)
             for contact in website.contacts
         ],
         crawl=(
-            WebsiteCrawlResponse.model_validate(website.crawl)
+            load_crawl_response(website.crawl)
             if website.crawl is not None
             else None
         ),
@@ -1159,7 +1180,7 @@ def _website_response(
     outreach_from_email: str | None = None,
     pagespeed_desktop: PageSpeedScan | None = None,
     pagespeed_mobile: PageSpeedScan | None = None,
-    include_crawl_signals: bool = True,
+    crawl_signals: list[CrawlPageClassification] | None = None,
     include_created_by: bool = True,
 ) -> WebsiteResponse:
     emails_by_normalized: dict[str, str] = {}
@@ -1171,12 +1192,6 @@ def _website_response(
         phone = (contact.business_phone or "").strip()
         if phone:
             phones_by_normalized.setdefault(phone.casefold(), phone)
-    crawl_signals = []
-    if include_crawl_signals and website.crawl is not None:
-        crawl_signals = [
-            CrawlPageClassification.model_validate(page)
-            for page in website.crawl.classification_signals
-        ]
     hypestat_summary = _website_hypestat_summary(
         website.hypestat_profile.payload
         if website.hypestat_profile is not None
@@ -1230,7 +1245,7 @@ def _website_response(
             else None
         ),
         crawled_at=website.crawl.crawled_at if website.crawl else None,
-        crawl_signals=crawl_signals,
+        crawl_signals=crawl_signals or [],
         ahrefs_domain_rating=website.ahrefs_domain_rating,
         ahrefs_domain_rating_license_url=(
             website.ahrefs_domain_rating_license_url
@@ -1250,6 +1265,20 @@ def _website_response(
         ),
         **hypestat_summary,
     )
+
+
+def _crawl_signals(
+    document: dict[str, object] | None,
+) -> list[CrawlPageClassification]:
+    if document is None:
+        return []
+    pages = document.get("pages")
+    if not isinstance(pages, list):
+        return []
+    return [
+        CrawlPageClassification.model_validate(page)
+        for page in pages
+    ]
 
 
 def _get_website_for_context(

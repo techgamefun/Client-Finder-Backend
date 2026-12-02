@@ -60,8 +60,9 @@ the saved crawl result. Retry a failed job with
 `POST /api/v1/crawler/jobs/{job_id}/retry`; queued or running jobs cannot be
 retried. The worker fetches the
 homepage and up to five relevant same-site About, Blog, Services, Contact, or
-mission/goal pages, then stores their page URLs and text, email addresses,
-telephone numbers, and social links in the `website_crawls` table. It renders
+mission/goal pages, then stores the versioned crawl document in a private
+Backblaze B2 bucket. PostgreSQL stores the crawl identity and B2 object pointer;
+website registry fields and normalized contacts remain relational records. It renders
 JavaScript pages with headless Chromium and does not check `robots.txt`. Each
 attempted page's HTTP status and error detail are also stored in the crawl's
 per-page classification data, including failed pages without classification
@@ -108,6 +109,12 @@ as separate contacts for new companies and added to matching existing companies
 without overwriting their existing contact details. Company profiles use the
 Contacts section as the single place to manage email and phone values; raw crawl
 extractions remain visible on website profiles.
+The crawl result itself is stored as a versioned, gzip-compressed JSON object in
+a private Backblaze B2 bucket. PostgreSQL stores the crawl identity and object
+pointer, while website registry fields and normalized contacts remain relational
+records. The API, crawler worker, background worker, and email worker must all
+have the same `B2_S3_ENDPOINT`, `B2_KEY_ID`, `B2_APP_KEY`, `B2_REGION`, and
+`B2_BUCKET_NAME` settings.
 The Websites page also displays the top keywords extracted from each domain's
 own saved crawl page titles and descriptions. Successful crawl jobs queue
 keyword analysis automatically; results are persisted per website and reused
@@ -117,7 +124,7 @@ crawler service. The Jobs page's **Keywords** tab shows status and errors and
 allows failed analyses to be retried. The Go background worker calculates and stores the keywords locally in
 `website_corpus_analyses`; keyword analysis no longer calls the crawler.
 When **Save websites** is used, the Agent also requests full HypeStat profiles
-through the Go crawler service's authenticated `POST /hypestat/domains` proxy.
+directly from the HypeStat API.
 The response is stored unchanged in `website_hypestat_profiles` and displayed
 on the website detail page. Successful profiles are reused on later saves;
 queued or failed lookups can be retried by saving the website again or using
@@ -231,7 +238,6 @@ UPSTASH_REDIS_REST_URL=https://your-upstash-database.upstash.io
 UPSTASH_REDIS_REST_TOKEN=your-upstash-rest-token
 ENVIRONMENT=development
 FRONTEND_URL=http://localhost:3000
-CRAWLER_SERVICE_SHARED_TOKEN=your-shared-service-token
 WORKER_SHARED_TOKEN=generate-a-random-secret-at-least-32-characters-long
 GOOGLE_OAUTH_CLIENT_ID=your-google-oauth-client-id
 GOOGLE_OAUTH_CLIENT_SECRET=your-google-oauth-client-secret
@@ -239,6 +245,11 @@ GOOGLE_OAUTH_REDIRECT_URI=http://localhost:8000/api/v1/gmail/callback
 GOOGLE_OAUTH_STATE_SECRET=generate-a-random-64-character-hex-secret
 GMAIL_TOKEN_ENCRYPTION_KEY=replace-with-generated-Fernet-key
 EMAIL_UNSUBSCRIBE_SECRET=generate-a-random-64-character-hex-secret
+B2_S3_ENDPOINT=https://s3.us-west-004.backblazeb2.com
+B2_KEY_ID=replace-with-your-b2-key-id
+B2_APP_KEY=replace-with-your-b2-application-key
+B2_REGION=us-west-004
+B2_BUCKET_NAME=your-private-bucket-name
 CLOUDINARY_CLOUD_NAME=your-cloudinary-cloud-name
 CLOUDINARY_API_KEY=your-cloudinary-api-key
 CLOUDINARY_API_SECRET=your-cloudinary-api-secret
@@ -257,12 +268,8 @@ older token signing are not accepted; users must sign in again after rotating
 to these separate secrets. The database layer uses psycopg for PostgreSQL.
 The website crawler uses Playwright Chromium; install the browser on every
 backend host with `python -m playwright install chromium`.
-Set the same `CRAWLER_SERVICE_SHARED_TOKEN` in the Agent environment and
-`crawler-service/.env` (or its process environment). Enter the HypeStat API key
-on the Settings page; it is sent only from the Agent to the Go proxy. The Go
-proxy uses it for the first-party HypeStat API and never returns it to the
-frontend. Generate a shared token with
-`python -c "import secrets; print(secrets.token_urlsafe(32))"`.
+Enter the HypeStat API key on the Settings page. The Agent calls HypeStat
+directly server-side; the key is never returned to the frontend.
 Configure the three Cloudinary variables to enable user profile photos and
 organization logo/banner uploads. Images are uploaded from the Agent using
 server-side credentials; supported formats are JPEG, PNG, and WebP up to 8 MB.
@@ -460,6 +467,24 @@ Apply the migrations to the configured PostgreSQL database:
 ```powershell
 .\.venv\Scripts\python.exe -m alembic upgrade head
 ```
+
+For the PostgreSQL-to-B2 crawl-data transition, do not upgrade directly to
+`head` on a database with existing crawls. Configure the five B2 variables for
+the API and all three Go workers, then:
+
+1. Apply `ca31d8f6b204` only:
+   `.\.venv\Scripts\python.exe -m alembic upgrade ca31d8f6b204`.
+2. Run `go run .\cmd\worker --backfill-crawl-pages` from
+   `website-crawler-worker`; verify it reports completion and that the B2
+   objects are readable.
+3. Deploy the B2-enabled API, crawler worker, background worker, and email
+   worker, with the old processes drained.
+4. Apply Alembic `head`. The guarded migration refuses to drop the legacy
+   PostgreSQL crawl payload columns while any crawl lacks a schema-version 3
+   object pointer.
+
+Do not run the backfill or migration against production until B2 credentials,
+bucket access, and a restorable database backup have been confirmed.
 
 The migration chain creates the core company, contact, and lead-source tables;
 adds normalized company names, source URL uniqueness, timestamped search

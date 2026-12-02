@@ -1,5 +1,6 @@
 
 import sys
+from io import BytesIO
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from uuid import UUID
@@ -17,6 +18,7 @@ from app.api.deps import get_db
 from app.main import app
 from app import models  # Ensure models are registered
 from app.config import settings
+from app.services import crawl_storage
 from app.tenant_context import TenantContext
 
 
@@ -37,6 +39,18 @@ TestingSessionLocal = sessionmaker(
     autoflush=False,
     expire_on_commit=False,
 )
+
+
+def store_test_crawl_document(db, crawl, **document):
+    crawl_storage.stage_crawl_document(
+        db,
+        crawl,
+        {
+            "schema_version": crawl_storage.CRAWL_DOCUMENT_SCHEMA_VERSION,
+            "website_url": crawl.website_url,
+            **document,
+        },
+    )
 
 
 def create_invited_member(
@@ -75,6 +89,38 @@ def client(monkeypatch):
     monkeypatch.setattr(settings, "tavily_api_key", None)
     monkeypatch.setattr(settings, "octoparse_api_key", None)
     monkeypatch.setattr(settings, "google_pagespeed_api_key", None)
+    monkeypatch.setattr(settings, "b2_s3_endpoint", "https://s3.example.test")
+    monkeypatch.setattr(settings, "b2_key_id", "test-b2-key")
+    monkeypatch.setattr(settings, "b2_app_key", "test-b2-secret")
+    monkeypatch.setattr(settings, "b2_region", "us-west-004")
+    monkeypatch.setattr(settings, "b2_bucket_name", "test-crawl-bucket")
+
+    objects: dict[tuple[str, str], tuple[bytes, str | None]] = {}
+
+    class FakeS3Client:
+        def put_object(self, **kwargs):
+            objects[(kwargs["Bucket"], kwargs["Key"])] = (
+                kwargs["Body"],
+                kwargs.get("ContentEncoding"),
+            )
+
+        def get_object(self, **kwargs):
+            payload, encoding = objects[(kwargs["Bucket"], kwargs["Key"])]
+            return {
+                "Body": BytesIO(payload),
+                "ContentEncoding": encoding,
+            }
+
+        def delete_object(self, **kwargs):
+            objects.pop((kwargs["Bucket"], kwargs["Key"]), None)
+
+    fake_s3_client = FakeS3Client()
+    monkeypatch.setattr(
+        crawl_storage.boto3,
+        "client",
+        lambda *_args, **_kwargs: fake_s3_client,
+    )
+    crawl_storage._get_s3_client.cache_clear()
 
     def override_get_db():
         db = TestingSessionLocal()
@@ -118,6 +164,7 @@ def client(monkeypatch):
         yield test_client
 
     app.dependency_overrides.clear()
+    crawl_storage._get_s3_client.cache_clear()
     app.state.session_factory = SessionLocal
     TestingSessionLocal.configure(info={})
     Base.metadata.drop_all(bind=test_engine)

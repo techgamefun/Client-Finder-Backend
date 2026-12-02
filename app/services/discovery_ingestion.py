@@ -25,6 +25,11 @@ from app.schemas.discovery import (
 from app.services.application_settings import get_crawl_settings
 from app.services.discovery import search_websites
 from app.services.contact_import import add_crawl_contacts
+from app.services.crawl_storage import (
+    CRAWL_DOCUMENT_SCHEMA_VERSION,
+    remove_relational_crawl_fields,
+    stage_crawl_document,
+)
 from app.services.normalization import normalize_domain
 from app.services.pagespeed import PAGESPEED_STRATEGIES
 from app.services.pagespeed_jobs import (
@@ -200,30 +205,19 @@ def _upsert_crawl(
         record = WebsiteCrawl(website_url=crawl.website_url)
         db.add(record)
 
-    if crawl.site_type is not None:
-        record.site_type = crawl.site_type
-    page_signals = [
-        page.model_dump(mode="json")
-        for page in crawl.pages
-        if page.classification_signals is not None
-    ]
-    if page_signals:
-        record.classification_signals = page_signals
-    record.about_page_url = crawl.about_page_url
-    record.about_content = crawl.about_content
-    record.contact_page_url = crawl.contact_page_url
-    record.contact_content = crawl.contact_content
-    record.goals_page_url = crawl.goals_page_url
-    record.goals_content = crawl.goals_content
-    record.social_links = crawl.social_links
+    record.source = "crawler"
     record.crawled_at = datetime.now(timezone.utc)
     db.flush()
+    document = crawl.model_dump(mode="json")
+    document["schema_version"] = CRAWL_DOCUMENT_SCHEMA_VERSION
+    remove_relational_crawl_fields(document)
+    stage_crawl_document(db, record, document)
     upsert_website(
         db,
         record.website_url,
         discovery_source=discovery_source,
         discovery_provider=discovery_provider,
-        category=record.site_type,
+        category=crawl.site_type,
         crawl_id=record.id,
         language=crawl.language,
     )

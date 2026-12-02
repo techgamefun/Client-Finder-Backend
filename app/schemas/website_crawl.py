@@ -122,18 +122,18 @@ class WebsiteCrawlResponse(BaseModel):
 
     id: UUID
     website_url: str
-    home_page_url: str | None
-    home_content: str | None
-    about_page_url: str | None
-    about_content: str | None
-    blog_page_url: str | None
-    blog_content: str | None
-    service_page_url: str | None
-    service_content: str | None
-    contact_page_url: str | None
-    contact_content: str | None
-    goals_page_url: str | None
-    goals_content: str | None
+    home_page_url: str | None = None
+    home_content: str | None = None
+    about_page_url: str | None = None
+    about_content: str | None = None
+    blog_page_url: str | None = None
+    blog_content: str | None = None
+    service_page_url: str | None = None
+    service_content: str | None = None
+    contact_page_url: str | None = None
+    contact_content: str | None = None
+    goals_page_url: str | None = None
+    goals_content: str | None = None
     classification_signals: list[CrawlPageClassification] = Field(
         default_factory=list,
     )

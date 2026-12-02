@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.models import Contact, Organization, Website, WebsiteCrawl
+from app.services.crawl_storage import load_crawl_document
 from app.services.normalization import normalize_company_name, normalize_domain
 from app.tenant_context import get_tenant_context
 
@@ -461,14 +462,15 @@ def _get_website_crawled_text(
         crawl = website.crawl
         if crawl is None:
             continue
+        document = load_crawl_document(crawl.page_data_object_key)
         for label, content in (
-            ("Home", crawl.home_content),
-            ("About", crawl.about_content),
-            ("Services", crawl.service_content),
-            ("Contact", crawl.contact_content),
-            ("Goals", crawl.goals_content),
-            ("Blog", crawl.blog_content),
+            ("Home", document.get("home_content")),
+            ("About", document.get("about_content")),
+            ("Services", document.get("service_content")),
+            ("Contact", document.get("contact_content")),
+            ("Goals", document.get("goals_content")),
+            ("Blog", document.get("blog_content")),
         ):
-            if content and content.strip():
+            if isinstance(content, str) and content.strip():
                 sections.append(f"{label}:\n{content.strip()}")
     return "\n\n".join(sections)[:MAX_CRAWLED_TEXT_CHARACTERS]
