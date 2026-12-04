@@ -29,5 +29,5 @@ These instructions apply to coding agents working in this repository.
 - Do not run migrations against a shared or production database without
   explicit authorization.
 
-See [README.md](./README.md) for setup, API usage, and the lead-ingestion
+See [README.md](./README.md) for setup, API usage, and the website-discovery
 workflow.

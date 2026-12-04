@@ -1,11 +1,9 @@
 import asyncio
-import json
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
 import httpx
 import pytest
-from fastapi import HTTPException
 from sqlalchemy import func, select
 
 from conftest import TestingSessionLocal
@@ -15,104 +13,8 @@ from app.models import (
     WebsiteCrawlJob,
     WebsiteGroup,
 )
-from app.services import website_crawler as app_website_crawler
 from app.services import redis_queue
 from app.services.redis_queue import RedisQueueError
-
-
-def test_main_api_crawler_client_calls_standalone_service(monkeypatch):
-    received: list[httpx.Request] = []
-    service_response = {
-        "website_url": "https://example.com/",
-        "home_page_url": "https://example.com/",
-        "home_content": "Welcome to Example.",
-        "about_page_url": None,
-        "about_content": "Company overview.",
-        "blog_page_url": "https://example.com/blog",
-        "blog_content": "Company updates.",
-        "service_page_url": "https://example.com/services",
-        "service_content": "Our services.",
-        "contact_page_url": None,
-        "contact_content": None,
-        "goals_page_url": None,
-        "goals_content": None,
-        "emails": ["hello@example.com"],
-        "social_links": [],
-        "phones": [],
-    }
-
-    def handle_request(request: httpx.Request) -> httpx.Response:
-        received.append(request)
-        return httpx.Response(200, json=service_response)
-
-    real_async_client = httpx.AsyncClient
-
-    def mock_async_client(**kwargs):
-        return real_async_client(
-            transport=httpx.MockTransport(handle_request),
-            **kwargs,
-        )
-
-    monkeypatch.setattr(
-        app_website_crawler.httpx,
-        "AsyncClient",
-        mock_async_client,
-    )
-    monkeypatch.setattr(
-        app_website_crawler.settings,
-        "crawler_service_url",
-        "http://crawler.internal:8001/",
-    )
-
-    result = asyncio.run(
-        app_website_crawler.crawl_website(
-            "https://example.com",
-            max_pages=4,
-            max_depth=1,
-        )
-    )
-
-    assert len(received) == 1
-    assert str(received[0].url) == "http://crawler.internal:8001/crawl"
-    assert json.loads(received[0].content) == {
-        "website_url": "https://example.com",
-        "max_pages": 4,
-        "max_depth": 1,
-    }
-    assert result.about_content == "Company overview."
-    assert result.home_content == "Welcome to Example."
-    assert result.blog_page_url == "https://example.com/blog"
-    assert result.service_content == "Our services."
-    assert result.emails == ["hello@example.com"]
-
-
-def test_main_api_crawler_client_preserves_service_errors(monkeypatch):
-    real_async_client = httpx.AsyncClient
-
-    def mock_async_client(**kwargs):
-        return real_async_client(
-            transport=httpx.MockTransport(
-                lambda _request: httpx.Response(
-                    400,
-                    json={"detail": "A public website URL is required."},
-                )
-            ),
-            **kwargs,
-        )
-
-    monkeypatch.setattr(
-        app_website_crawler.httpx,
-        "AsyncClient",
-        mock_async_client,
-    )
-
-    with pytest.raises(HTTPException) as error:
-        asyncio.run(
-            app_website_crawler.crawl_website("http://localhost/private")
-        )
-
-    assert error.value.status_code == 400
-    assert error.value.detail == "A public website URL is required."
 
 
 def test_upstash_queue_uses_rest_commands(monkeypatch):

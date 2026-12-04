@@ -16,8 +16,6 @@ from app.schemas.discovery import (
     DiscoveryAiSearchResponse,
     DiscoveryDomainRatingRequest,
     DiscoveryDomainRatingResult,
-    DiscoveryIngestRequest,
-    DiscoveryIngestResponse,
     DiscoveryProvider,
     DiscoveryProviderFailure,
     DiscoveryProviderJobResponse,
@@ -45,7 +43,6 @@ from app.services.discovery_query_generator import (
 )
 from app.services.ahrefs import fetch_discovery_domain_ratings
 from app.services.discovery_websites import save_discovered_websites
-from app.services.discovery_ingestion import ingest_search_results
 from app.services.octoparse import poll_octoparse_job
 from app.tenant_context import TenantContext
 
@@ -327,14 +324,6 @@ def suggest_search_keywords(
         .limit(10)
     )
     return list(db.scalars(statement).all())
-
-
-@router.post("/ingest", response_model=DiscoveryIngestResponse)
-async def ingest_websites(
-    payload: DiscoveryIngestRequest,
-    db: Annotated[Session, Depends(get_db)],
-) -> DiscoveryIngestResponse:
-    return await ingest_search_results(payload, db)
 
 
 @router.post(

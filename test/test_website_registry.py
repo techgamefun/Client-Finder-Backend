@@ -20,13 +20,6 @@ from app.models import (
     WebsiteHypeStatProfile,
     WebsiteService,
 )
-from app.schemas.discovery import (
-    DiscoveryProvider,
-    DiscoveryResult,
-    DiscoverySearchResponse,
-)
-from app.services import discovery_ingestion
-from app.services.website_crawler import CrawlData
 
 
 def test_websites_endpoint_returns_domain_and_crawl_details(client):
@@ -1413,64 +1406,3 @@ def test_website_detail_includes_only_pagespeed_scores(client):
     assert unrelated_scan_response.status_code == 404
 
 
-def test_listing_discovery_is_unlinked_and_not_queued_for_pagespeed(
-    client,
-    monkeypatch,
-):
-    result = DiscoveryResult(
-        title="Acme Directory",
-        url="https://directory.example/companies/acme",
-        content="Business directory listing",
-        score=0.9,
-        provider=DiscoveryProvider.OCTOPARSE,
-    )
-
-    async def fake_search(query, db, max_results=5):
-        return DiscoverySearchResponse(query=query, results=[result])
-
-    async def fake_crawl(website_url, **_options):
-        return CrawlData(
-            website_url=website_url,
-            site_type="directories_listings",
-            about_page_url=None,
-            about_content=None,
-            contact_page_url=None,
-            contact_content=None,
-            goals_page_url=None,
-            goals_content=None,
-        )
-
-    async def fake_enqueue(_job_ids):
-        return None
-
-    monkeypatch.setattr(discovery_ingestion, "search_websites", fake_search)
-    monkeypatch.setattr(discovery_ingestion, "crawl_website", fake_crawl)
-    monkeypatch.setattr(discovery_ingestion, "enqueue_pagespeed_jobs", fake_enqueue)
-
-    response = client.post(
-        "/api/v1/discovery/ingest",
-        json={"query": "acme", "max_results": 5},
-    )
-
-    assert response.status_code == 200
-    assert response.json()["pagespeed_scans_queued"] == 0
-    with TestingSessionLocal() as db:
-        website = db.scalar(select(Website))
-        crawl = db.scalar(select(WebsiteCrawl))
-        pagespeed_job = db.scalar(select(PageSpeedScanJob))
-
-    assert website is not None
-    assert website.website_url == "https://directory.example/"
-    assert website.domain == "directory.example"
-    assert website.page_type == "business_listing"
-    assert website.category == "directories_listings"
-    assert website.discovery_source == "listing_website"
-    assert website.discovery_provider == "octoparse"
-    assert website.crawl_id == crawl.id
-    assert pagespeed_job is None
-    listing_response = client.get(
-        "/api/v1/websites?page_type=business_listing"
-    )
-    assert listing_response.status_code == 200
-    assert len(listing_response.json()) == 1
-    assert "site_type" not in listing_response.json()[0]

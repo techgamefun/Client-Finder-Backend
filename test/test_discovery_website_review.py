@@ -17,6 +17,15 @@ from app.services.hypestat import HypeStatFetchResult
 from app.services.redis_queue import RedisQueueError
 
 
+def test_legacy_discovery_ingest_route_is_removed(client):
+    response = client.post(
+        "/api/v1/discovery/ingest",
+        json={"query": "local manufacturing news"},
+    )
+
+    assert response.status_code == 404
+
+
 def test_discovery_website_save_request_accepts_up_to_100_results():
     base_payload = {
         "query": "local manufacturing news",

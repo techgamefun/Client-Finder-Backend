@@ -1,6 +1,3 @@
-import asyncio
-import json
-
 import httpx
 from sqlalchemy import select
 
@@ -10,8 +7,6 @@ from app.models import (
     UserProviderCredential,
 )
 from app.services import discovery
-from app.services import website_crawler
-from app.services.website_crawler import CrawlData
 from conftest import TestingSessionLocal
 
 
@@ -301,51 +296,3 @@ def test_hypestat_key_is_saved_and_auto_fetch_setting_is_saved(client):
         assert credential is None
 
 
-def test_crawl_request_sends_saved_limits_to_crawler_service(monkeypatch):
-    received_payload = {}
-    response_body = {
-        "website_url": "https://example.com/",
-        "about_page_url": None,
-        "about_content": None,
-        "contact_page_url": None,
-        "contact_content": None,
-        "goals_page_url": None,
-        "goals_content": None,
-    }
-
-    def handle_request(request: httpx.Request) -> httpx.Response:
-        received_payload.update(json.loads(request.content))
-        return httpx.Response(200, json=response_body)
-
-    real_async_client = httpx.AsyncClient
-
-    def mock_async_client(**kwargs):
-        return real_async_client(
-            transport=httpx.MockTransport(handle_request),
-            **kwargs,
-        )
-
-    monkeypatch.setattr(
-        website_crawler.httpx,
-        "AsyncClient",
-        mock_async_client,
-    )
-    monkeypatch.setattr(
-        website_crawler.settings,
-        "crawler_service_url",
-        "http://crawler.internal:8001",
-    )
-
-    asyncio.run(
-        website_crawler.crawl_website(
-            "https://example.com/",
-            max_pages=4,
-            max_depth=1,
-        )
-    )
-
-    assert received_payload == {
-        "website_url": "https://example.com/",
-        "max_pages": 4,
-        "max_depth": 1,
-    }

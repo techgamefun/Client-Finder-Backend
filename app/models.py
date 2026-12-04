@@ -20,6 +20,7 @@ from sqlalchemy import (
     String,
     Table,
     Text,
+    text,
     UniqueConstraint,
     Uuid,
     event,
@@ -1395,6 +1396,84 @@ class WebsiteService(Base):
     )
 
 
+class WebsiteClassificationJob(TenantOwnedMixin, Base):
+    __tablename__ = "website_classification_jobs"
+
+    id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid4,
+    )
+    website_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("websites.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    source_crawl_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("website_crawls.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    status: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default="queued",
+        server_default="queued",
+    )
+    attempts: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default="0",
+    )
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    website: Mapped[Website] = relationship()
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('queued', 'running', 'succeeded', 'failed', 'skipped')",
+            name="ck_website_classification_jobs_status_allowed",
+        ),
+        Index(
+            "ix_website_classification_jobs_status_created_at",
+            "status",
+            "created_at",
+        ),
+        Index(
+            "ix_website_classification_jobs_organization_created_at",
+            "organization_id",
+            "created_at",
+        ),
+        Index(
+            "ix_website_classification_jobs_website_created_at",
+            "website_id",
+            "created_at",
+        ),
+        Index(
+            "uq_website_classification_jobs_active_source",
+            "website_id",
+            "source_crawl_id",
+            unique=True,
+            postgresql_where=text("status IN ('queued', 'running')"),
+            sqlite_where=text("status IN ('queued', 'running')"),
+        ),
+    )
+
+
 class WebsiteGroup(TenantOwnedMixin, Base):
     __tablename__ = "website_groups"
 
@@ -1962,6 +2041,7 @@ _TENANT_MODELS = (
     WebsiteAhrefsMetrics,
     WebsiteAhrefsDomainRatingJob,
     WebsiteCrawlJob,
+    WebsiteClassificationJob,
     ExcludedDomain,
     CrawlerDomainFailure,
     ApplicationSettings,

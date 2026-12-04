@@ -105,7 +105,7 @@ app/main.py                 FastAPI app, router registration, health check
 - `Website` is the all-sites registry. It tracks discovery source/provider,
   detected crawl category, page type, site topic, and an optional crawl link.
   Listing sites are identified by `page_type="business_listing"`; discovery
-  ingestion does not associate them with companies.
+  saves them to the registry without associating them with companies.
 - `app/services/website_registry.py` centralizes website upserts and maps
   crawler categories to page types and listing discovery metadata.
 - `app/schemas/` keeps API payload validation separate from ORM entities.
@@ -120,17 +120,13 @@ app/main.py                 FastAPI app, router registration, health check
   discovery results, and persists task status and results through
   `DiscoveryProviderJob`. Its usage summary counts app-tracked Octoparse tasks
   for the current UTC month and all time; this is not account quota data.
-- `app/services/lead_ingestion.py` matches search results to companies, crawls
-  source URLs, fills verified website/domain details, imports extracted public
-  email and phone values into deduplicated Contact records, and persists source
-  and crawl evidence.
 - `app/services/website_crawler.py` provides bounded public-site crawling to
-  discovery ingestion and the standalone crawl endpoint using headless
-  Chromium; crawled page text, emails, phone numbers, social links, detected
-  site type, and detailed per-page classification signals are stored in
-  `WebsiteCrawl` records. When a crawled domain matches an existing company,
-  public email and phone values are imported as separate, deduplicated Contact
-  records without replacing existing contact details. Company profiles can
+  the standalone crawl endpoint using headless Chromium; crawled page text,
+  emails, phone numbers, social links, detected site type, and detailed
+  per-page classification signals are stored in `WebsiteCrawl` records. When
+  a crawled domain matches an existing company, public email and phone values
+  are imported as separate, deduplicated Contact records without replacing
+  existing contact details. Company profiles can
   retrieve the latest successful crawl for their website and trigger a new
   crawl or re-crawl. It
   retries temporary rate-limit and server failures a bounded number of times,
@@ -145,10 +141,9 @@ app/main.py                 FastAPI app, router registration, health check
   dispatch is unavailable. The `background-worker` project consumes the
   PageSpeed and other provider queues. The Python worker has been removed.
   Every successful queued crawl creates mobile and desktop PageSpeed jobs
-  linked to its Website
-  registry record and, when present, a matching company. Discovery ingestion
-  remains synchronous because its results are required by that workflow. The
-  crawler worker runs separately from the API.
+  linked to its Website registry record and, when present, a matching company.
+  Discovery website saving queues crawls and returns without waiting for them.
+  The crawler worker runs separately from the API.
   PageSpeed jobs remain queued when their creating user has no saved PageSpeed
   key; worker claims and recovery skip those jobs, and retry endpoints reject
   retries until that user's key is configured. Google validates a saved key
@@ -261,37 +256,14 @@ refused-connection, and timeout failures are tracked per domain and create an
 `Unreachable` exclusion after the third failure. Removing an exclusion also
 clears its accumulated failure tracker.
 
-### Discovery ingestion
+### Saving discovery results
 
-`POST /api/v1/discovery/ingest` remains available for legacy clients that
-create and enrich company records directly. It accepts search results (or runs
-Tavily search for older clients that omit them), crawls each distinct source
-URL with a maximum of ten concurrent crawls, then hands the results and
-successful crawls to `ingest_search_results`. Persistence is moved to
-Starlette's thread pool because the SQLAlchemy session is synchronous:
-
-1. Skip repeated source URLs within the search batch.
-2. Normalize each result title and find a company by `normalized_name`.
-3. Create unmatched candidates with `needs_review` status; attach matching
-   results to the existing company without changing its status.
-4. Associate the saved search keyword and its timestamp with each matching
-   website in the domain-unique registry.
-5. Use successful crawls to fill missing website/domain fields, add publicly
-   listed email and phone values as separate Contact records, and save crawled
-   page text and extracted metadata. Contact values are deduplicated without
-   overwriting existing contacts; existing company details are not overwritten.
-6. Create durable mobile and desktop PageSpeed jobs for each distinct company
-   website and enqueue them for the worker. Return without waiting for Google;
-   the worker saves category scores and detailed Lighthouse report history or
-   records a failed job for status lookup. Jobs record queue, start, and finish
-   timestamps so the frontend can show elapsed time and failure details.
-7. Commit the database changes as one batch. Roll back on failure. Retry once after an
-   `IntegrityError` to handle concurrent uniqueness conflicts.
-8. Register each result and successful crawl in the domain-unique `Website`
-   registry. Website rows are not linked to companies; listing sites still do
-   not receive company PageSpeed jobs.
-9. Return result, candidate, enrichment, PageSpeed, and skipped counts, plus
-   any crawl or PageSpeed failures.
+The discovery screen submits reviewed results to
+`POST /api/v1/discovery/save-websites`. The API creates or reuses domain-unique
+Website registry rows, associates the saved search keyword, and enqueues
+durable crawl jobs. The request returns without waiting for crawling, and it
+does not create company records. The website-crawler worker persists crawl
+data and queues follow-up work after each successful crawl.
 
 `GET /api/v1/websites` lists the canonical URL, normalized domain, permanent
 review status, page type, site topic, language, discovery source/provider, and crawl
@@ -302,9 +274,9 @@ links, crawl-job history, and the ten most recent PageSpeed score summaries for
 the website detail page. Lighthouse audit reports are loaded on demand from
 `/api/v1/websites/{id}/pagespeed-scans/{scan_id}`. `GET
 /api/v1/websites/corpus-words` gathers saved page titles and descriptions from
-successful crawls, asks the stateless Go crawler service to analyze each
-domain independently, and caches each domain's top 50 keywords in
-`WebsiteCorpusAnalysis` until that site's crawl or analyzer version changes.
+successful crawls and returns each domain's cached top 50 keywords from
+`WebsiteCorpusAnalysis`. The Go background worker generates and persists those
+keywords until that site's crawl or analyzer version changes.
 The Websites page displays each site's own keyword phrases and scores; words
 are not ranked or counted across domains. Its select-all control selects every
 website matching the active filters across all pages. Bulk status and Leads
@@ -315,6 +287,13 @@ selected websites to Leads creates companies with their website URL/domain
 and marks eligible registry statuses as `lead`. Listing and uncrawled websites
 are excluded.
 
+Single and bulk website reclassification create durable
+`WebsiteClassificationJob` records and return without waiting for the classifier.
+The standalone Go `classification-worker` project reads the saved crawl from
+B2, applies the Go classification logic, and persists the website type and topics.
+Queued crawls execute directly in the worker. Job status and failures are
+available in the Jobs page's Classification tab.
+
 ### Website crawling
 
 `POST /api/v1/crawler/crawl` takes a public website URL and creates a durable
@@ -324,8 +303,9 @@ job in PostgreSQL, then dispatches its ID through Upstash Redis. It returns
 successful. `GET /api/v1/crawler/jobs` lists recent jobs for queue monitoring.
 Job responses include queued, started, and completed timestamps. Company profile
 crawls use the same job queue. The standalone `website-crawler-worker` consumes
-jobs and calls the existing crawler service. It can recover abandoned jobs after a restart. This
-workflow runs independently from discovery search and lead ingestion. The
+jobs and runs the crawler in-process. It can recover abandoned jobs after a
+restart. This
+workflow runs independently from discovery search and website saving. The
 crawler starts at the supplied URL, then fetches up to five discovered
 same-site About, Blog, Services, Contact, and mission/goal pages. It limits
 response size, request duration, page count, and redirects; blocks non-public
@@ -333,8 +313,8 @@ IP addresses; and does not follow cross-site links
 or redirects. Extracted page text, emails, phone numbers, and social URLs are upserted into
 the separate `website_crawls` table. When a crawl matches an existing company
 domain, its public emails and phone numbers are imported as separate Contact
-records with deduplication. Discovery ingestion continues using synchronous
-crawling.
+records with deduplication. Discovery website saving enqueues crawl work rather
+than crawling source URLs during the request.
 Company profiles, discovery results, direct crawl jobs, and successful crawls
 also upsert the `websites` registry by normalized domain. Website rows are
 never linked to companies; the crawl relation is maintained independently.
@@ -373,9 +353,9 @@ data.
 ## Design boundaries
 
 - Search results are returned for review; the query and timestamp are recorded
-  immediately, while company associations are saved when results are ingested.
-- PageSpeed reports are saved during discovery ingestion and loaded in full on
-  demand from the company pipeline. Successful queued crawls also enqueue
+  immediately, while selected results are saved to the Website registry.
+- PageSpeed reports are loaded in full on demand from the company pipeline.
+  Successful queued crawls enqueue
   independent scans, which are associated with their Website and any matching
   company.
 - Services own the workflow and provider-specific behavior; route handlers

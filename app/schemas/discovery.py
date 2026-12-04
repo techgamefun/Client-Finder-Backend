@@ -294,11 +294,6 @@ class SearchKeywordResponse(BaseModel):
     searched_at: datetime
 
 
-class DiscoveryIngestRequest(DiscoverySearchRequest):
-    results: list[DiscoveryResult] | None = Field(default=None, max_length=20)
-    search_id: UUID | None = None
-
-
 class DiscoveryWebsiteInput(BaseModel):
     url: HttpUrl
     provider: DiscoveryProvider
@@ -319,11 +314,6 @@ class DiscoveryWebsiteSaveRequest(DiscoverySearchRequest):
         return normalized
 
 
-class DiscoveryCrawlFailure(BaseModel):
-    source_url: str
-    detail: str
-
-
 class DiscoveryWebsiteSaveResponse(BaseModel):
     query: str
     results_found: int
@@ -337,15 +327,3 @@ class DiscoveryWebsiteSaveResponse(BaseModel):
     hypestat_profiles_queued: int = 0
     hypestat_profiles_failed: int = 0
 
-
-class DiscoveryIngestResponse(BaseModel):
-    query: str
-    results_found: int
-    websites_created: int
-    results_skipped: int
-    websites_crawled: int
-    websites_enriched: int
-    contacts_added: int
-    crawl_failures: list[DiscoveryCrawlFailure] = Field(default_factory=list)
-    pagespeed_scans_queued: int
-    pagespeed_jobs: list[PageSpeedScanJobResponse] = Field(default_factory=list)

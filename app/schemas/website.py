@@ -369,8 +369,23 @@ class WebsiteHypeStatFetchJobResponse(BaseModel):
 
 class WebsiteReclassificationBatchResponse(BaseModel):
     eligible_count: int
-    recomputed_count: int
+    queued_count: int
+    already_queued_count: int
     skipped_count: int
+
+
+class WebsiteClassificationJobResponse(BaseModel):
+    id: UUID
+    website_id: UUID
+    website_url: str
+    domain: str
+    status: Literal["queued", "running", "succeeded", "failed", "skipped"]
+    attempts: int
+    error: str | None
+    created_at: datetime
+    updated_at: datetime
+    started_at: datetime | None
+    completed_at: datetime | None
 
 
 class WebsiteBulkEnrichmentResponse(BaseModel):

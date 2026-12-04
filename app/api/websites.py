@@ -47,6 +47,7 @@ from app.schemas.website import (
     WebsiteBulkEnrichmentResponse,
     WebsiteBatchStatusUpdateRequest,
     WebsiteBatchStatusUpdateResponse,
+    WebsiteClassificationJobResponse,
     WebsiteEnrichmentCountsResponse,
     WebsiteReclassificationBatchResponse,
     WebsiteRegistryFacetsResponse,
@@ -82,8 +83,12 @@ from app.services.website_ahrefs_jobs import (
 )
 from app.services.pagespeed_jobs import queue_missing_website_pagespeed_scans
 from app.services.website_classification import (
+    get_classification_job,
+    list_classification_jobs,
     reclassify_saved_website,
     reclassify_unclassified_websites,
+    retry_classification_job,
+    retry_failed_classification_jobs,
 )
 from app.services.website_enrichment_counts import (
     get_website_enrichment_counts,
@@ -612,11 +617,74 @@ def batch_update_status(
 @router.post(
     "/reclassify-unclassified",
     response_model=WebsiteReclassificationBatchResponse,
+    status_code=status.HTTP_202_ACCEPTED,
 )
 async def reclassify_unclassified(
     db: WebsiteSession,
 ) -> WebsiteReclassificationBatchResponse:
     return await reclassify_unclassified_websites(db)
+
+
+@router.get(
+    "/classification-jobs",
+    response_model=QueueJobsPageResponse[WebsiteClassificationJobResponse],
+)
+def classification_jobs(
+    db: WebsiteSession,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=25, ge=1, le=100),
+    search: Annotated[str, Query(max_length=300)] = "",
+    status_filter: Literal[
+        "queued",
+        "running",
+        "succeeded",
+        "failed",
+        "skipped",
+    ]
+    | None = Query(default=None, alias="status"),
+) -> QueueJobsPageResponse[WebsiteClassificationJobResponse]:
+    return list_classification_jobs(
+        db,
+        page=page,
+        page_size=page_size,
+        search=search,
+        status_filter=status_filter,
+    )
+
+
+@router.post(
+    "/classification-jobs/retry-batch",
+    response_model=BatchJobRetryResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def retry_classification_jobs(
+    payload: BatchJobRetryRequest,
+    db: WebsiteSession,
+) -> BatchJobRetryResponse:
+    return retry_failed_classification_jobs(payload.job_ids, db)
+
+
+@router.get(
+    "/classification-jobs/{job_id}",
+    response_model=WebsiteClassificationJobResponse,
+)
+def classification_job(
+    job_id: UUID,
+    db: WebsiteSession,
+) -> WebsiteClassificationJobResponse:
+    return get_classification_job(job_id, db)
+
+
+@router.post(
+    "/classification-jobs/{job_id}/retry",
+    response_model=WebsiteClassificationJobResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def retry_classification_job_route(
+    job_id: UUID,
+    db: WebsiteSession,
+) -> WebsiteClassificationJobResponse:
+    return retry_classification_job(job_id, db)
 
 
 @router.post(
@@ -703,23 +771,16 @@ async def fetch_missing_pagespeed_scans(
     return await queue_missing_website_pagespeed_scans(db)
 
 
-@router.post("/{website_id}/reclassify", response_model=WebsiteResponse)
+@router.post(
+    "/{website_id}/reclassify",
+    response_model=WebsiteClassificationJobResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
 async def reclassify_website(
     website_id: UUID,
     db: WebsiteSession,
-) -> WebsiteResponse:
-    website = await reclassify_saved_website(website_id, db)
-    crawl_job_status = _crawl_job_statuses(db, [website]).get(website.website_url)
-    document = (
-        load_crawl_document(website.crawl.page_data_object_key)
-        if website.crawl is not None
-        else None
-    )
-    return _website_response(
-        website,
-        crawl_job_status,
-        crawl_signals=_crawl_signals(document),
-    )
+) -> WebsiteClassificationJobResponse:
+    return await reclassify_saved_website(website_id, db)
 
 
 @router.get("/{website_id}", response_model=WebsiteDetailResponse)

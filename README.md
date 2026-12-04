@@ -1,55 +1,24 @@
 # AI Lead Generation API
 
 A FastAPI service for storing company leads, searching the web for potential
-companies through Tavily, and saving search results with their source evidence
-for later review.
+websites through discovery providers, and saving selected domains to the
+Website registry for later review and crawling.
 
 ## How the workflow works
 
-The application has two ways to create company records:
+Company records can be created manually. Web discovery saves potential
+websites to the Website registry for review:
 
 1. **Manual entry** — submit company details to `POST /api/v1/companies`.
    Company names and domains are normalized before storage. If only a website
    is supplied, its hostname is used as the domain. A duplicate domain is
    rejected with `409 Conflict`.
 2. **Web discovery** — search with `POST /api/v1/discovery/search`, then save
-   reviewed results using `POST /api/v1/discovery/ingest`. Searches are kept
-   with timestamps for suggestions; saved companies show which search found
-   them and when.
-
-The discovery and ingestion workflow runs as follows:
-
-1. Validate the query (3–300 characters) and requested result count (1–10;
-   default 5).
-2. Send the query to Tavily using its basic search endpoint. Search results
-   with missing or invalid fields are discarded; provider timeouts and errors
-   are returned as API errors rather than being treated as empty results.
-3. Record each successful search keyword and its timestamp. The response
-   includes a `search_id` used to associate saved leads with that search.
-4. For each valid result, use its URL as the source identity. A URL already
-   present in the batch or database is skipped.
-5. Normalize the result title and look for a company with the same normalized
-   name. Normalization applies Unicode compatibility normalization, case
-   folding, punctuation removal, and whitespace collapsing.
-6. If no matching company exists, create one with a `needs_review` lead status.
-   If a company already exists, attach the new source to it without changing
-   its existing status or details.
-7. Associate the search keyword and search timestamp with each matching
-   company. Repeated searches remain separately recorded.
-8. Crawl each distinct displayed source URL with bounded concurrency. Successful
-   crawls fill missing website/domain fields and add publicly listed email and
-   phone contacts without overwriting existing company details. Crawled page text is
-   retained with the lead source as evidence. Industry, location, software need,
-   and lead score are not inferred.
-9. Save a `web_search` lead source. Crawl failures are reported in the response,
-   but the source is still saved for review. Database changes are committed as
-   one batch; integrity conflicts trigger a retry, and other failures roll back.
-10. Queue mobile and desktop PageSpeed scans for each distinct company website
-   and return their job IDs without waiting for Google. The worker stores
-   completed reports; job status is available from the company PageSpeed jobs
-   endpoint and the recent-job list at `GET /api/v1/pagespeed/jobs`.
-11. Return counts for search results, new candidates, sources, crawls, and
-   enrichment, along with crawl failures and queued PageSpeed jobs.
+   reviewed results with `POST /api/v1/discovery/save-websites`. The API saves
+   unique domains in the Website registry, associates them with the search
+   keyword, and queues crawl jobs. The worker crawls them after the request
+   returns; this workflow does not create company records. Search keywords and
+   timestamps remain available for suggestions and attribution.
 
 Website enrichment is also available as a separate workflow.
 `POST /api/v1/crawler/crawl` accepts a public website URL and queues a job.
@@ -79,9 +48,8 @@ Confirm the backend host is authorized and allowlisted by the site owner.
 Company profiles show the latest successful crawl and its extracted details.
 Use `GET /api/v1/companies/{id}/website-crawl` to load that result and
 `POST /api/v1/companies/{id}/website-crawl` to queue a crawl using the
-company's website (or domain when no website URL is set). Discovery ingestion
-and research-source enrichment remain synchronous because they need crawl
-results before those workflows can finish.
+company's website (or domain when no website URL is set). Saving discovered
+websites queues crawl jobs and returns without waiting for crawl results.
 Each successful queued website crawl also creates mobile and desktop PageSpeed
 jobs without delaying the crawl response. Jobs are linked to the website and,
 when a company with the same normalized domain exists, to that company as well.
@@ -112,9 +80,9 @@ extractions remain visible on website profiles.
 The crawl result itself is stored as a versioned, gzip-compressed JSON object in
 a private Backblaze B2 bucket. PostgreSQL stores the crawl identity and object
 pointer, while website registry fields and normalized contacts remain relational
-records. The API, crawler worker, background worker, and email worker must all
-have the same `B2_S3_ENDPOINT`, `B2_KEY_ID`, `B2_APP_KEY`, `B2_REGION`, and
-`B2_BUCKET_NAME` settings.
+records. The API, crawler worker, standalone classification-worker project,
+background worker, and email worker must all have the same `B2_S3_ENDPOINT`,
+`B2_KEY_ID`, `B2_APP_KEY`, `B2_REGION`, and `B2_BUCKET_NAME` settings.
 The Websites page also displays the top keywords extracted from each domain's
 own saved crawl page titles and descriptions. Successful crawl jobs queue
 keyword analysis automatically; results are persisted per website and reused
@@ -123,6 +91,11 @@ saved results and queues any stale or missing analyses without waiting for the
 crawler service. The Jobs page's **Keywords** tab shows status and errors and
 allows failed analyses to be retried. The Go background worker calculates and stores the keywords locally in
 `website_corpus_analyses`; keyword analysis no longer calls the crawler.
+Single and bulk website reclassification are also queued durably. The separate
+Go `classification-worker` project reads saved crawl data from B2 and updates
+the website classification fields; monitor or retry these jobs in the Jobs
+page's **Classification** tab. The `website-crawler-worker` processes queued
+crawls in-process.
 When **Save websites** is used, the Agent also requests full HypeStat profiles
 directly from the HypeStat API.
 The response is stored unchanged in `website_hypestat_profiles` and displayed
@@ -179,11 +152,9 @@ The website registry page excludes matching website rows and their subdomains
 from its results, counts, and filter facets without deleting website or crawl
 history. Removing an exclusion makes those records visible again.
 
-The legacy `POST /api/v1/discovery/ingest` endpoint continues to create and
-enrich companies directly and queues mobile and desktop Google PageSpeed
-Insights scans. The frontend discovery workflow instead creates domain
-registry rows and queues crawls without creating companies. Users configure
-their own Google PageSpeed API key from **Settings → PageSpeed**.
+The Discover Leads screen saves reviewed results as domain registry rows and
+queues crawl jobs; it does not create companies or wait for crawls to finish.
+Users configure their own Google PageSpeed API key from **Settings → PageSpeed**.
 
 `POST /api/v1/discovery/search` accepts Tavily search depth, topic, country,
 date range, domain filters, minimum relevance score, and optional AI summary
@@ -206,7 +177,7 @@ related queries when the limit leaves room. Apply pending database changes with
 - PostgreSQL
 - Upstash Redis for queued website crawl jobs
 - A Tavily API key for the discovery endpoints
-- A Google PageSpeed API key for PageSpeed scans after crawls or discovery ingestion
+- A Google PageSpeed API key for PageSpeed scans after crawls
 
 The dependency file is named `requirements.txt` and includes Alembic for schema
 migrations.
@@ -447,7 +418,7 @@ shown as coming soon until a provider is configured. Settings summarizes
 Octoparse tasks started through this application for the current UTC month and
 all time; it does not report Octoparse account-wide quota or plan usage.
 The page also sets maximum pages and depth for new crawls (up to 6 pages and
-depth 2); the crawler service may enforce lower deployment limits. Address,
+depth 2); the embedded crawler may enforce lower deployment limits. Address,
 Chrome path, response/timeouts, queue, retries, rate limit, user agent, and Go
 runtime memory/CPU settings remain deployment-managed and require a service
 restart to change.
@@ -537,9 +508,8 @@ Starting the email worker can immediately send due recipients in running
 campaigns. If Gmail accepts a send but its response is ambiguous, Go marks the
 recipient failed rather than retrying it, to avoid duplicate messages.
 
-Configure `WEB_CRAWLER_SERVICE_URLS` and `CRAWL_JOB_CONCURRENCY` in
-`../website-crawler-worker` to set the crawler service URL list and crawl
-concurrency. That project consumes only the website-crawl queue;
+Configure `CRAWL_JOB_CONCURRENCY` in `../website-crawler-worker` to set queue
+crawl concurrency. That project consumes only the website-crawl queue;
 `../background-worker` handles provider queues, and `../email-worker` handles
 campaign and Gmail processing.
 
@@ -563,80 +533,37 @@ contains the original query, a `search_id`, immediate validated results with
 `title`, `url`, `content`, and provider `score`, plus any provider jobs and
 partial provider failures. Octoparse searches run asynchronously; poll
 `GET /api/v1/discovery/jobs/{job_id}` until the job succeeds or fails. The
-search keyword and timestamp are saved, but no lead records are created until
-results are ingested. Database IDs, including `search_id` and job IDs, are UUID
-strings.
+search keyword and timestamp are saved. Database IDs, including `search_id`
+and job IDs, are UUID strings.
 Use `GET /api/v1/discovery/suggestions?query=manu` while typing to retrieve up
 to ten recent matching keywords.
 
-### Search and ingest results
+### Save reviewed discovery results
 
-`POST /api/v1/discovery/ingest`
+`POST /api/v1/discovery/save-websites`
 
-The frontend submits the results it displayed so ingestion crawls the exact
-source URLs the user reviewed. Older clients may omit `results`, in which case
-the API performs a fresh search. Example request:
+The frontend submits the results the user reviewed. Each result includes a
+website URL and its discovery provider. The API saves unique domains in the
+Website registry, associates them with the search keyword, and queues crawl
+jobs without waiting for crawls to finish. Example request:
 
 ```json
 {
   "query": "manufacturing companies in Kolkata",
-  "max_results": 5,
   "search_id": "6ba7b810-9dad-41d1-80b4-00c04fd430c8",
   "results": [
     {
-      "title": "Example Manufacturing",
       "url": "https://example.com/about",
-      "content": "Manufacturing company",
-      "score": 0.9
+      "provider": "tavily"
     }
   ]
 }
 ```
 
-An example success response:
-
-```json
-{
-  "query": "manufacturing companies in Kolkata",
-  "results_found": 5,
-  "candidates_created": 3,
-  "results_skipped": 1,
-  "websites_crawled": 4,
-  "companies_enriched": 3,
-  "contacts_added": 2,
-  "crawl_failures": [],
-  "pagespeed_scans_queued": 6,
-  "pagespeed_jobs": [
-    {
-      "id": "b7e9f15d-3e9b-4c7f-b777-4b6a8ad21e6e",
-      "company_ids": ["b3f53f4f-4f4b-4b9d-9c67-3403a180b532"],
-      "website_url": "https://example.com/",
-      "strategy": "mobile",
-      "status": "queued",
-      "attempts": 0,
-      "error": null,
-      "created_at": "2026-11-11T00:00:00Z",
-      "updated_at": "2026-11-11T00:00:00Z",
-      "started_at": null,
-      "completed_at": null
-    }
-  ]
-}
-```
-
-Counts describe the validated search results and what happened while persisting
-them. A skipped result can be a repeated URL, a URL already stored, or a result
-whose title cannot be normalized into a company name. Crawl failures include
-the source URL and reason; failed sources are still saved without enrichment.
-PageSpeed scan jobs include one job per website and strategy. Poll
-`GET /api/v1/companies/{company_id}/pagespeed-jobs/{job_id}` to check whether a
-scan is queued, running, succeeded, or failed. The discovery screen polls jobs
-automatically and shows queue, start, finish, and elapsed times, as well as a
-failure reason. Completed scan summaries appear in the company's PageSpeed
-scan history. Only the Performance, Accessibility, Best practices, and SEO
-scores are stored; Lighthouse audit details are discarded. Retry a failed scan
-from the PageSpeed queue page or with
-`POST /api/v1/pagespeed/jobs/{job_id}/retry`.
+The response includes results processed, registry rows saved, crawl jobs
+queued, duplicates skipped, and HypeStat profile request counts. The workflow
+does not create companies; crawls and post-crawl jobs are handled by background
+workers.
 
 ### Crawl and enrich a website
 
@@ -802,7 +729,7 @@ python -m pytest
 
 Tests use an in-memory SQLite database and override the application's database
 dependency, so they do not write to your PostgreSQL database. The suite covers
-company validation and CRUD behavior, discovery ingestion and deduplication,
+company validation and CRUD behavior, discovery saving and deduplication,
 website-crawler extraction and persistence, and transaction rollback behavior.
 
 ## Project layout
@@ -811,11 +738,11 @@ website-crawler extraction and persistence, and transaction rollback behavior.
 app/
   api/          HTTP routes and database dependency
   schemas/      Pydantic request/response validation
-  services/     Tavily search, ingestion, crawling, and normalization logic
+  services/     Website discovery, crawling, and normalization logic
   config.py     Environment-backed application settings
   database.py   SQLAlchemy engine, base, and sessions
   models.py     SQLAlchemy data models
   main.py       FastAPI application and health endpoint
 migrations/     Alembic environment and schema revisions
-test/           API, schema, and ingestion tests
+test/           API, schema, and service tests
 ```

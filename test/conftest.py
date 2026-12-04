@@ -22,8 +22,8 @@ from app.services import crawl_storage
 from app.tenant_context import TenantContext
 
 
-CRAWLER_SERVICE_PATH = Path(__file__).resolve().parents[2] / "crawler-service"
-sys.path.insert(0, str(CRAWLER_SERVICE_PATH))
+CRAWLER_WORKER_PATH = Path(__file__).resolve().parents[2] / "website-crawler-worker"
+sys.path.insert(0, str(CRAWLER_WORKER_PATH))
 
 
 TEST_DATABASE_URL = "sqlite://"
