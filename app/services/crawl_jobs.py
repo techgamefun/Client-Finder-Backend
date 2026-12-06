@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -5,7 +6,7 @@ from uuid import UUID
 
 from fastapi import HTTPException, status
 from sqlalchemy import and_, func, or_, select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from app.models import WebsiteCrawlJob, WebsiteGroup
@@ -19,14 +20,27 @@ from app.schemas.website_crawl import (
     WebsiteCrawlJobResponse,
 )
 from app.services.normalization import normalize_domain
-from app.services.excluded_domains import find_excluded_domain
+from app.services.excluded_domains import (
+    find_excluded_domain,
+    find_excluded_domains,
+)
 from app.services.crawl_storage import load_crawl_response
+from app.services.master_websites import get_master_crawls_by_ids
 from app.services.redis_queue import (
     RedisQueueError,
     enqueue_crawl_jobs,
     enqueue_job,
 )
-from app.services.website_registry import upsert_website
+from app.services.website_registry import upsert_website, upsert_websites
+from app.services.website_hypestat_jobs import (
+    create_hypestat_fetch_jobs_for_websites,
+    enqueue_hypestat_fetch_jobs,
+    mark_hypestat_profiles_pending,
+)
+from app.services.website_ahrefs_jobs import (
+    create_website_ahrefs_domain_rating_jobs_for_websites,
+    enqueue_website_ahrefs_domain_rating_jobs,
+)
 
 _CRAWLER_FETCH_ERROR_PREFIX = "Crawler could not fetch "
 
@@ -47,8 +61,10 @@ async def create_website_crawl_jobs(
     new_group_name: str | None = None,
     organization_id: UUID | None = None,
     created_by_user_id: UUID | None = None,
+    queue_hypestat: bool = False,
+    queue_ahrefs: bool = False,
 ) -> tuple[list[WebsiteCrawlJob], list[ExcludedCrawlTarget]]:
-    jobs, excluded = await run_in_threadpool(
+    jobs, excluded, hypestat_job_ids, ahrefs_job_ids = await run_in_threadpool(
         _create_website_crawl_jobs_sync,
         website_urls,
         db,
@@ -56,9 +72,13 @@ async def create_website_crawl_jobs(
         new_group_name=new_group_name,
         organization_id=organization_id,
         created_by_user_id=created_by_user_id,
+        queue_hypestat=queue_hypestat,
+        queue_ahrefs=queue_ahrefs,
     )
-    job_ids = [str(job.id) for job in jobs]
-    if job_ids:
+    async def dispatch_crawl_jobs() -> None:
+        job_ids = [str(job.id) for job in jobs]
+        if not job_ids:
+            return
         try:
             await enqueue_crawl_jobs(job_ids)
         except RedisQueueError:
@@ -67,6 +87,12 @@ async def create_website_crawl_jobs(
                 "for worker recovery.",
                 len(job_ids),
             )
+
+    await asyncio.gather(
+        dispatch_crawl_jobs(),
+        enqueue_hypestat_fetch_jobs(hypestat_job_ids),
+        enqueue_website_ahrefs_domain_rating_jobs(ahrefs_job_ids),
+    )
     return jobs, excluded
 
 
@@ -78,9 +104,18 @@ def _create_website_crawl_jobs_sync(
     new_group_name: str | None = None,
     organization_id: UUID | None = None,
     created_by_user_id: UUID | None = None,
-) -> tuple[list[WebsiteCrawlJob], list[ExcludedCrawlTarget]]:
+    queue_hypestat: bool = False,
+    queue_ahrefs: bool = False,
+    commit: bool = True,
+) -> tuple[
+    list[WebsiteCrawlJob],
+    list[ExcludedCrawlTarget],
+    list[UUID],
+    list[UUID],
+]:
     jobs = []
     excluded = []
+    registry_websites = []
     seen_domains: set[str] = set()
     group = _resolve_website_group(
         db,
@@ -89,7 +124,12 @@ def _create_website_crawl_jobs_sync(
         organization_id=organization_id,
         created_by_user_id=created_by_user_id,
     )
+    group_website_ids: set[UUID] = set()
+    if group is not None:
+        db.add(group)
+        group_website_ids = {website.id for website in group.websites}
 
+    unique_urls: list[tuple[str, str]] = []
     for website_url in website_urls:
         domain = normalize_domain(website_url)
         if domain is None:
@@ -99,8 +139,15 @@ def _create_website_crawl_jobs_sync(
         if domain in seen_domains:
             continue
         seen_domains.add(domain)
+        unique_urls.append((domain, website_url))
 
-        exclusion = find_excluded_domain(db, website_url)
+    exclusions_by_domain = find_excluded_domains(
+        db,
+        [website_url for _, website_url in unique_urls],
+    )
+    registry_urls: list[str] = []
+    for domain, website_url in unique_urls:
+        exclusion = exclusions_by_domain.get(domain)
         if exclusion is not None:
             excluded.append(
                 ExcludedCrawlTarget(
@@ -109,22 +156,42 @@ def _create_website_crawl_jobs_sync(
                 )
             )
             continue
+        registry_urls.append(website_url)
 
-        website = upsert_website(
-            db,
-            website_url,
-            discovery_source="manual",
-        )
+    registry_websites = upsert_websites(
+        db,
+        registry_urls,
+        discovery_source="manual",
+    )
+    for website in registry_websites:
         if group is not None:
-            db.add(group)
-            if website not in group.websites:
+            if website.id not in group_website_ids:
                 group.websites.append(website)
+                group_website_ids.add(website.id)
         job = WebsiteCrawlJob(website_url=website.website_url, status="queued")
         db.add(job)
         jobs.append(job)
 
-    db.commit()
-    return jobs, excluded
+    db.flush()
+    hypestat_job_ids: list[UUID] = []
+    hypestat_websites = []
+    ahrefs_job_ids: list[UUID] = []
+    if queue_hypestat:
+        hypestat_job_ids, hypestat_websites = (
+            create_hypestat_fetch_jobs_for_websites(
+                [website.id for website in registry_websites],
+                db,
+            )
+        )
+    if queue_ahrefs:
+        ahrefs_job_ids = create_website_ahrefs_domain_rating_jobs_for_websites(
+            [website.id for website in registry_websites],
+            db,
+        )
+    if commit:
+        db.commit()
+        mark_hypestat_profiles_pending(hypestat_websites)
+    return jobs, excluded, hypestat_job_ids, ahrefs_job_ids
 
 
 async def create_website_crawl_job(
@@ -137,8 +204,10 @@ async def create_website_crawl_job(
     new_group_name: str | None = None,
     organization_id: UUID | None = None,
     created_by_user_id: UUID | None = None,
+    queue_hypestat: bool = False,
+    queue_ahrefs: bool = False,
 ) -> WebsiteCrawlJob:
-    job = await run_in_threadpool(
+    job, hypestat_job_ids, ahrefs_job_ids = await run_in_threadpool(
         _create_website_crawl_job_sync,
         website_url,
         db,
@@ -148,8 +217,12 @@ async def create_website_crawl_job(
         new_group_name=new_group_name,
         organization_id=organization_id,
         created_by_user_id=created_by_user_id,
+        queue_hypestat=queue_hypestat,
+        queue_ahrefs=queue_ahrefs,
     )
-    if job.status == "queued":
+    async def dispatch_crawl_job() -> None:
+        if job.status != "queued":
+            return
         try:
             await enqueue_job(str(job.id))
         except RedisQueueError:
@@ -158,6 +231,12 @@ async def create_website_crawl_job(
                 "worker recovery.",
                 job.id,
             )
+
+    await asyncio.gather(
+        dispatch_crawl_job(),
+        enqueue_hypestat_fetch_jobs(hypestat_job_ids),
+        enqueue_website_ahrefs_domain_rating_jobs(ahrefs_job_ids),
+    )
     return job
 
 
@@ -171,7 +250,9 @@ def _create_website_crawl_job_sync(
     new_group_name: str | None = None,
     organization_id: UUID | None = None,
     created_by_user_id: UUID | None = None,
-) -> WebsiteCrawlJob:
+    queue_hypestat: bool = False,
+    queue_ahrefs: bool = False,
+) -> tuple[WebsiteCrawlJob, list[UUID], list[UUID]]:
     group = _resolve_website_group(
         db,
         group_id=group_id,
@@ -186,21 +267,43 @@ def _create_website_crawl_job_sync(
             detail=f"This domain is excluded: {exclusion.reason}.",
         )
 
-    website = upsert_website(
-        db,
-        website_url,
-        discovery_source=discovery_source,
-        discovery_provider=discovery_provider,
-    )
+    if queue_hypestat or queue_ahrefs:
+        website = upsert_websites(
+            db,
+            [website_url],
+            discovery_source=discovery_source,
+            discovery_provider=discovery_provider,
+        )[0]
+    else:
+        website = upsert_website(
+            db,
+            website_url,
+            discovery_source=discovery_source,
+            discovery_provider=discovery_provider,
+        )
     if group is not None:
         db.add(group)
         if website not in group.websites:
             group.websites.append(website)
     job = WebsiteCrawlJob(website_url=website.website_url, status="queued")
     db.add(job)
+    db.flush()
+    hypestat_job_ids: list[UUID] = []
+    hypestat_websites = []
+    if queue_hypestat:
+        hypestat_job_ids, hypestat_websites = (
+            create_hypestat_fetch_jobs_for_websites([website.id], db)
+        )
+    ahrefs_job_ids: list[UUID] = []
+    if queue_ahrefs:
+        ahrefs_job_ids = create_website_ahrefs_domain_rating_jobs_for_websites(
+            [website.id],
+            db,
+        )
     db.commit()
+    mark_hypestat_profiles_pending(hypestat_websites)
     db.refresh(job)
-    return job
+    return job, hypestat_job_ids, ahrefs_job_ids
 
 
 def _resolve_website_group(
@@ -213,7 +316,7 @@ def _resolve_website_group(
 ) -> WebsiteGroup | None:
     if group_id is None and new_group_name is None:
         return None
-    if organization_id is None or created_by_user_id is None:
+    if organization_id is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Sign in to assign websites to a group.",
@@ -231,6 +334,11 @@ def _resolve_website_group(
                 detail="Website group not found.",
             )
         return group
+    if created_by_user_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Sign in to create a website group.",
+            )
     if not new_group_name or not new_group_name.strip():
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -255,6 +363,11 @@ def get_website_crawl_job(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Website crawl job not found.",
         )
+    crawl = (
+        get_master_crawls_by_ids([job.crawl_id]).get(job.crawl_id)
+        if job.crawl_id is not None
+        else None
+    )
     return WebsiteCrawlJobResponse(
         id=job.id,
         website_url=job.website_url,
@@ -265,11 +378,7 @@ def get_website_crawl_job(
         updated_at=job.updated_at,
         started_at=job.started_at,
         completed_at=job.completed_at,
-        result=(
-            load_crawl_response(job.crawl)
-            if job.crawl is not None
-            else None
-        ),
+        result=load_crawl_response(crawl) if crawl is not None else None,
     )
 
 
@@ -468,12 +577,14 @@ def list_website_crawl_jobs(
         filters.append(WebsiteCrawlJob.status == status)
     jobs = db.scalars(
         select(WebsiteCrawlJob)
-        .options(selectinload(WebsiteCrawlJob.crawl))
         .order_by(WebsiteCrawlJob.created_at.desc(), WebsiteCrawlJob.id.desc())
         .where(*filters)
         .limit(page_size)
         .offset((page - 1) * page_size)
     ).all()
+    crawls = get_master_crawls_by_ids(
+        job.crawl_id for job in jobs if job.crawl_id is not None
+    )
     return QueueJobsPageResponse(
         items=[
             WebsiteCrawlJobResponse(
@@ -487,8 +598,8 @@ def list_website_crawl_jobs(
                 started_at=job.started_at,
                 completed_at=job.completed_at,
                 result=(
-                    load_crawl_response(job.crawl)
-                    if job.crawl is not None
+                    load_crawl_response(crawls[job.crawl_id])
+                    if job.crawl_id in crawls
                     else None
                 ),
             )

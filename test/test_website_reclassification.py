@@ -2,9 +2,8 @@ from uuid import UUID
 
 from sqlalchemy import select
 
-from conftest import TestingSessionLocal, store_test_crawl_document
-from app.models import Website, WebsiteClassificationJob, WebsiteCrawl
-from app.services.crawl_storage import CRAWL_DOCUMENT_SCHEMA_VERSION, stage_crawl_document
+from conftest import TestingSessionLocal, WebsiteCrawl, store_test_crawl_document
+from app.models import Website, WebsiteClassificationJob
 
 
 def test_reclassify_website_queues_job_for_saved_homepage(client):
@@ -12,28 +11,24 @@ def test_reclassify_website_queues_job_for_saved_homepage(client):
         crawl = WebsiteCrawl(website_url="https://saved.example/")
         db.add(crawl)
         db.flush()
-        stage_crawl_document(
+        store_test_crawl_document(
             db,
             crawl,
-            {
-                "schema_version": CRAWL_DOCUMENT_SCHEMA_VERSION,
-                "website_url": crawl.website_url,
-                "home_page_url": crawl.website_url,
-                "home_content": "Property management software for rental homes.",
-                "pages": [
-                    {
-                        "url": "https://saved.example/about",
-                        "classification_signals": {"page_title": "About us"},
+            home_page_url=crawl.website_url,
+            home_content="Property management software for rental homes.",
+            pages=[
+                {
+                    "url": "https://saved.example/about",
+                    "classification_signals": {"page_title": "About us"},
+                },
+                {
+                    "url": "https://saved.example/",
+                    "classification_signals": {
+                        "page_title": "Saved homepage",
+                        "heading_texts": ["Homepage heading"],
                     },
-                    {
-                        "url": "https://saved.example/",
-                        "classification_signals": {
-                            "page_title": "Saved homepage",
-                            "heading_texts": ["Homepage heading"],
-                        },
-                    },
-                ],
-            },
+                },
+            ],
         )
         website = Website(
             website_url=crawl.website_url,

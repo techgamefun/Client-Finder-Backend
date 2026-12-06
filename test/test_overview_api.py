@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 from urllib.parse import parse_qs, urlsplit
 
 from app import main
-from conftest import TestingSessionLocal
+from conftest import TestingSessionLocal, WebsiteCrawl
 from app.models import (
     Contact,
     Organization,
@@ -13,7 +13,6 @@ from app.models import (
     SearchKeyword,
     User,
     Website,
-    WebsiteCrawl,
     WebsiteCrawlJob,
 )
 from app.services import overview as overview_service

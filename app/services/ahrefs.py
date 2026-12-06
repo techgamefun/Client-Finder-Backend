@@ -1,7 +1,7 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 from fastapi import HTTPException, status
@@ -11,11 +11,16 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from app.http_clients import async_http_client
-from app.models import Website, WebsiteAhrefsMetrics
+from app.models import Website, WebsiteAhrefsUsage
 from app.schemas.discovery import DiscoveryDomainRatingResult
 from app.schemas.settings import AhrefsUsageResponse
 from app.schemas.website import WebsiteAhrefsMetricsResponse
 from app.services.application_settings import get_user_provider_api_key
+from app.services.master_websites import (
+    ensure_master_website_link,
+    get_master_analytics_by_ids,
+    update_master_website_analytics,
+)
 from app.tenant_context import get_tenant_context
 
 
@@ -129,11 +134,10 @@ async def fetch_website_ahrefs_metrics(
         db,
     )
     now = datetime.now(timezone.utc)
-    if (
-        cached_metrics is not None
-        and _as_utc(cached_metrics.fetched_at) >= now - AHREFS_CACHE_TTL
-    ):
-        return WebsiteAhrefsMetricsResponse.model_validate(cached_metrics)
+    if cached_metrics is not None:
+        fetched_at = _parse_datetime(cached_metrics.get("fetched_at"))
+        if fetched_at is not None and _as_utc(fetched_at) >= now - AHREFS_CACHE_TTL:
+            return _ahrefs_response(cached_metrics)
     if not api_key:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -261,29 +265,52 @@ async def fetch_website_ahrefs_metrics(
             backlinks.metrics.all_time_refdomains if backlinks else None
         ),
         "units_used": units_used,
+        "fetched_at": now,
     }
-    metrics = await run_in_threadpool(
+    response = await run_in_threadpool(
         _persist_website_metrics,
         website_id,
         values,
         db,
     )
-    return WebsiteAhrefsMetricsResponse.model_validate(metrics)
+    return response
 
 
 def get_cached_website_ahrefs_metrics(
     website_id: UUID,
     db: Session,
-) -> WebsiteAhrefsMetrics | None:
+) -> WebsiteAhrefsMetricsResponse | None:
     context = get_tenant_context() or db.info.get("tenant_context")
-    if context is None:
+    website = db.get(Website, website_id)
+    if website is None or website.master_website_id is None:
         return None
-    return db.scalar(
-        select(WebsiteAhrefsMetrics).where(
-            WebsiteAhrefsMetrics.website_id == website_id,
-            WebsiteAhrefsMetrics.created_by_user_id == context.user_id,
-        )
+    analytics = get_master_analytics_by_ids([website.master_website_id])
+    metrics = analytics.get(website.master_website_id, {}).get("ahrefs_metrics")
+    if not isinstance(metrics, dict) or not metrics:
+        return None
+    metric = max(
+        (value for value in metrics.values() if isinstance(value, dict)),
+        key=lambda value: str(value.get("fetched_at", "")),
+        default=None,
     )
+    if metric is None:
+        return None
+    if context is not None:
+        usage = db.scalar(
+            select(WebsiteAhrefsUsage)
+            .where(
+                WebsiteAhrefsUsage.website_id == website_id,
+                WebsiteAhrefsUsage.created_by_user_id == context.user_id,
+            )
+            .order_by(WebsiteAhrefsUsage.fetched_at.desc())
+            .limit(1)
+        )
+        if usage is not None:
+            metric = {**metric, "units_used": usage.units_used}
+    try:
+        return _ahrefs_response(metric)
+    except (TypeError, ValueError):
+        return None
 
 
 async def _request_ahrefs(
@@ -342,7 +369,7 @@ async def _request_ahrefs(
 def _prepare_website_metrics_fetch(
     website_id: UUID,
     db: Session,
-) -> tuple[str, str | None, WebsiteAhrefsMetrics | None]:
+) -> tuple[str, str | None, dict[str, Any] | None]:
     website = db.get(Website, website_id)
     if website is None:
         raise HTTPException(
@@ -356,58 +383,76 @@ def _prepare_website_metrics_fetch(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication is required.",
         )
-    cached_metrics = db.scalar(
-        select(WebsiteAhrefsMetrics).where(
-            WebsiteAhrefsMetrics.website_id == website_id,
-            WebsiteAhrefsMetrics.created_by_user_id == context.user_id,
-        )
-    )
+    cached = get_cached_website_ahrefs_metrics(website_id, db)
     api_key = get_user_provider_api_key(db, "ahrefs")
-    return website.domain, api_key, cached_metrics
+    return website.domain, api_key, cached.model_dump(mode="json") if cached else None
 
 
 def _persist_website_metrics(
     website_id: UUID,
     values: dict[str, Any],
     db: Session,
-) -> WebsiteAhrefsMetrics:
+) -> WebsiteAhrefsMetricsResponse:
     context = get_tenant_context() or db.info.get("tenant_context")
     if context is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication is required.",
         )
-    metrics = db.scalar(
-        select(WebsiteAhrefsMetrics).where(
-            WebsiteAhrefsMetrics.website_id == website_id,
-            WebsiteAhrefsMetrics.created_by_user_id == context.user_id,
-        )
-    )
-    if metrics is None:
-        metrics = WebsiteAhrefsMetrics(
-            website_id=website_id,
-            **values,
-        )
-        db.add(metrics)
-    else:
-        for field, value in values.items():
-            setattr(metrics, field, value)
-    fetched_at = datetime.now(timezone.utc)
-    metrics.fetched_at = fetched_at
     website = db.get(Website, website_id)
     if website is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Website not found.",
         )
-    website.ahrefs_domain_rating = values["domain_rating"]
-    website.ahrefs_domain_rating_license_url = values[
-        "domain_rating_license_url"
-    ]
-    website.ahrefs_domain_rating_fetched_at = fetched_at
+    master_website_id = ensure_master_website_link(db, website)
+    fetched_at = values["fetched_at"]
+    snapshot_date = values["snapshot_date"]
+    metric_id = uuid4()
+    metric_data = {
+        "id": str(metric_id),
+        "snapshot_date": snapshot_date.isoformat(),
+        "domain_rating": values["domain_rating"],
+        "license_url": values["domain_rating_license_url"],
+        "organic_traffic": values["organic_traffic"],
+        "organic_traffic_cost_cents": values["organic_traffic_cost_cents"],
+        "organic_keywords": values["organic_keywords"],
+        "backlinks_live": values["backlinks_live"],
+        "backlinks_all_time": values["backlinks_all_time"],
+        "refdomains_live": values["refdomains_live"],
+        "refdomains_all_time": values["refdomains_all_time"],
+        "fetched_at": fetched_at.isoformat(),
+    }
+    response_data = {
+        **metric_data,
+        "domain_rating_license_url": values["domain_rating_license_url"],
+        "units_used": values["units_used"],
+    }
+    db.add(
+        WebsiteAhrefsUsage(
+            organization_id=website.organization_id,
+            created_by_user_id=context.user_id,
+            website_id=website_id,
+            units_used=values["units_used"],
+            fetched_at=fetched_at,
+        )
+    )
     db.commit()
-    db.refresh(metrics)
-    return metrics
+    update_master_website_analytics(
+        master_website_id,
+        "ahrefs_metrics",
+        {str(metric_id): metric_data},
+    )
+    update_master_website_analytics(
+        website.master_website_id,
+        "ahrefs",
+        {
+            "domain_rating": values["domain_rating"],
+            "license_url": values["domain_rating_license_url"],
+            "fetched_at": fetched_at.isoformat(),
+        },
+    )
+    return _ahrefs_response(response_data)
 
 
 def _persist_website_domain_rating(
@@ -423,10 +468,17 @@ def _persist_website_domain_rating(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Website not found.",
         )
-    website.ahrefs_domain_rating = domain_rating
-    website.ahrefs_domain_rating_license_url = license_url
-    website.ahrefs_domain_rating_fetched_at = fetched_at
+    master_website_id = ensure_master_website_link(db, website)
     db.commit()
+    update_master_website_analytics(
+        master_website_id,
+        "ahrefs",
+        {
+            "domain_rating": domain_rating,
+            "license_url": license_url,
+            "fetched_at": fetched_at.isoformat(),
+        },
+    )
     return WebsiteAhrefsMetricsResponse(
         snapshot_date=fetched_at.date(),
         domain_rating=domain_rating,
@@ -638,19 +690,41 @@ def _get_cached_discovery_domain_ratings(
         select(Website).where(
             Website.organization_id == organization_id,
             Website.domain.in_(domains),
-            Website.ahrefs_domain_rating.is_not(None),
         )
     ).all()
-    return {
-        website.domain: DiscoveryDomainRatingResult(
+    analytics_by_id = get_master_analytics_by_ids(
+        website.master_website_id
+        for website in websites
+        if website.master_website_id is not None
+    )
+    cached: dict[str, DiscoveryDomainRatingResult] = {}
+    for website in websites:
+        if website.master_website_id is None:
+            continue
+        analytics = analytics_by_id.get(website.master_website_id, {})
+        ahrefs = analytics.get("ahrefs")
+        if not isinstance(ahrefs, dict):
+            ahrefs = {}
+        site = analytics.get("site")
+        if not isinstance(site, dict):
+            site = {}
+        rating = ahrefs.get("domain_rating")
+        license_url = ahrefs.get("license_url")
+        fetched_at = ahrefs.get("fetched_at")
+        if rating is None:
+            rating = site.get("ahrefs_domain_rating")
+            license_url = site.get("ahrefs_domain_rating_license_url")
+            fetched_at = site.get("ahrefs_domain_rating_fetched_at")
+        if rating is None:
+            continue
+        cached[website.domain] = DiscoveryDomainRatingResult(
             domain=website.domain,
             status="succeeded",
-            domain_rating=website.ahrefs_domain_rating,
-            license_url=website.ahrefs_domain_rating_license_url,
-            fetched_at=website.ahrefs_domain_rating_fetched_at,
+            domain_rating=rating,
+            license_url=license_url,
+            fetched_at=_parse_datetime(fetched_at),
         )
-        for website in websites
-    }
+    return cached
 
 
 def _persist_discovery_domain_ratings(
@@ -662,16 +736,47 @@ def _persist_discovery_domain_ratings(
         select(Website).where(
             Website.organization_id == organization_id,
             Website.domain.in_(ratings),
-            Website.ahrefs_domain_rating.is_(None),
         )
     ).all()
-    for website in websites:
-        rating = ratings[website.domain]
-        website.ahrefs_domain_rating = rating.domain_rating
-        website.ahrefs_domain_rating_license_url = rating.license_url
-        website.ahrefs_domain_rating_fetched_at = rating.fetched_at
     if websites:
+        for website in websites:
+            ensure_master_website_link(db, website)
         db.commit()
+        for website in websites:
+            rating = ratings[website.domain]
+            update_master_website_analytics(
+                website.master_website_id,
+                "ahrefs",
+                {
+                    "domain_rating": rating.domain_rating,
+                    "license_url": rating.license_url,
+                    "fetched_at": (
+                        rating.fetched_at.isoformat()
+                        if rating.fetched_at is not None
+                        else None
+                    ),
+                },
+            )
+
+
+def _ahrefs_response(value: dict[str, Any]) -> WebsiteAhrefsMetricsResponse:
+    return WebsiteAhrefsMetricsResponse.model_validate(
+        {
+            **value,
+            "domain_rating_license_url": (
+                value.get("domain_rating_license_url")
+                or value.get("license_url")
+            ),
+        }
+    )
+
+
+def _parse_datetime(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, str):
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return None
 
 
 def _as_utc(value: datetime) -> datetime:

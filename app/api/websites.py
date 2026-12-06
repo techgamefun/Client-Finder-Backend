@@ -1,5 +1,8 @@
+import logging
 from decimal import Decimal
-from typing import Annotated, Literal
+from functools import wraps
+from time import perf_counter
+from typing import Annotated, Callable, Literal, ParamSpec, TypeVar
 from uuid import UUID
 
 from fastapi import (
@@ -17,7 +20,6 @@ from sqlalchemy.orm import Session, selectinload
 from app.api.deps import get_db, require_authenticated_context
 from app.models import (
     Contact,
-    PageSpeedScan,
     ServiceType,
     Website,
     WebsiteCrawlJob,
@@ -52,6 +54,7 @@ from app.schemas.website import (
     WebsiteReclassificationBatchResponse,
     WebsiteRegistryFacetsResponse,
     WebsiteRegistryPageResponse,
+    WebsiteRegistryStatsResponse,
     WebsiteResponse,
     WebsiteServiceResponse,
     WebsiteServicesReplace,
@@ -63,8 +66,7 @@ from app.schemas.website_crawl import (
     WebsiteCrawlResponse,
 )
 from app.services.website_corpus_words import (
-    get_website_corpus_words,
-    queue_stale_website_corpus_analysis,
+    get_website_corpus_words_and_queue,
 )
 from app.services.website_corpus_jobs import (
     enqueue_website_corpus_analysis_jobs,
@@ -100,7 +102,6 @@ from app.services.website_registry import (
 )
 from app.services.ahrefs import (
     fetch_website_ahrefs_metrics,
-    get_cached_website_ahrefs_metrics,
 )
 from app.services.website_hypestat import refetch_website_hypestat_profile
 from app.services.website_registry_query import (
@@ -108,16 +109,25 @@ from app.services.website_registry_query import (
     get_latest_outreach_sender_emails,
     get_website_registry_facets,
     get_website_registry_page,
+    get_website_registry_stats,
 )
 from app.services.website_analytics import build_website_analytics
-from app.services.crawl_storage import (
-    load_crawl_document,
-    load_crawl_response,
+from app.services.master_websites import (
+    ensure_master_website_link,
+    get_master_analytics_by_ids,
+    get_master_crawls_by_ids,
+    get_master_registry_analytics_by_ids,
+    get_or_create_master_website,
+    update_master_website_analytics,
 )
+from app.services.crawl_storage import load_crawl_document
 from app.tenant_context import TenantContext
 
 
 router = APIRouter(prefix="/websites", tags=["Websites"])
+logger = logging.getLogger(__name__)
+P = ParamSpec("P")
+R = TypeVar("R")
 
 WebsiteSession = Annotated[Session, Depends(get_db)]
 CurrentContext = Annotated[
@@ -125,6 +135,29 @@ CurrentContext = Annotated[
     Depends(require_authenticated_context),
 ]
 PAGESPEED_HISTORY_LIMIT = 10
+
+
+def _log_registry_page_errors(
+    endpoint: Callable[P, R],
+) -> Callable[P, R]:
+    @wraps(endpoint)
+    def wrapped(*args: P.args, **kwargs: P.kwargs) -> R:
+        started_at = perf_counter()
+        logger.info("GET /api/v1/websites/registry-page started")
+        try:
+            response = endpoint(*args, **kwargs)
+        except Exception:
+            logger.exception(
+                "GET /api/v1/websites/registry-page failed",
+            )
+            raise
+        logger.info(
+            "GET /api/v1/websites/registry-page handler completed in %.3f s",
+            perf_counter() - started_at,
+        )
+        return response
+
+    return wrapped
 
 
 @router.get("/analytics", response_model=WebsiteAnalyticsResponse)
@@ -147,6 +180,7 @@ def website_enrichment_counts(
 
 @router.get("", response_model=list[WebsiteResponse])
 def list_websites(
+    context: CurrentContext,
     db: WebsiteSession,
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
@@ -156,8 +190,6 @@ def list_websites(
     statement = (
         select(Website)
         .options(
-            selectinload(Website.crawl),
-            selectinload(Website.hypestat_profile),
             selectinload(Website.contacts).load_only(
                 Contact.business_email,
                 Contact.business_phone,
@@ -179,11 +211,27 @@ def list_websites(
         )
 
     websites = list(db.scalars(statement).all())
-    crawl_job_statuses = _crawl_job_statuses(db, websites)
+    crawl_job_statuses = (
+        _crawl_job_statuses(db, websites)
+        if context.is_platform_admin
+        else {}
+    )
+    master_analytics = get_master_registry_analytics_by_ids(
+        website.master_website_id
+        for website in websites
+        if website.master_website_id is not None
+    )
     return [
         _website_response(
             website,
             crawl_job_statuses.get(website.website_url),
+            include_job_status=context.is_platform_admin,
+            master_analytics_data=master_analytics.get(
+                website.master_website_id,
+                {},
+            )
+            if website.master_website_id is not None
+            else {},
         )
         for website in websites
     ]
@@ -345,10 +393,13 @@ def update_website_group_members(
 
 
 @router.get("/registry-page", response_model=WebsiteRegistryPageResponse)
+@_log_registry_page_errors
 def list_website_registry_page(
+    context: CurrentContext,
     db: WebsiteSession,
     limit: int = Query(default=25, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
+    include_counts: bool = Query(default=True),
     search: Annotated[str, Query(max_length=300)] = "",
     status_filter: Literal[
         "new",
@@ -460,7 +511,9 @@ def list_website_registry_page(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Minimum service price cannot exceed the maximum.",
         )
-    websites, total_count, indexed_count, website_count = (
+    registry_query_started_at = perf_counter()
+    logger.info("Registry page: querying tenant website registry")
+    websites, total_count, has_more, indexed_count, website_count = (
         get_website_registry_page(
             db,
             limit=limit,
@@ -490,28 +543,54 @@ def list_website_registry_page(
             maximum_service_price=maximum_service_price,
             sort_by=sort_by,
             sort_direction=sort_direction,
+            include_counts=include_counts,
         )
     )
-    crawl_job_statuses = _crawl_job_statuses(db, websites)
-    pagespeed_scans = _latest_pagespeed_scans(db, websites)
+    logger.info(
+        "Registry page: loaded %s websites in %.3f s",
+        len(websites),
+        perf_counter() - registry_query_started_at,
+    )
+    crawl_job_statuses = (
+        _crawl_job_statuses(db, websites)
+        if context.is_platform_admin
+        else {}
+    )
     outreach_senders = get_latest_outreach_sender_emails(db, websites)
+    master_website_ids = [
+        website.master_website_id
+        for website in websites
+        if website.master_website_id is not None
+    ]
+    master_query_started_at = perf_counter()
+    logger.info(
+        "Registry page: loading shared analytics for %s websites",
+        len(master_website_ids),
+    )
+    master_analytics = get_master_registry_analytics_by_ids(master_website_ids)
+    logger.info(
+        "Registry page: loaded shared analytics in %.3f s",
+        perf_counter() - master_query_started_at,
+    )
     return WebsiteRegistryPageResponse(
         items=[
             _website_response(
                 website,
                 crawl_job_statuses.get(website.website_url),
-                pagespeed_desktop=pagespeed_scans.get(website.id, {}).get(
-                    "desktop",
-                ),
-                pagespeed_mobile=pagespeed_scans.get(website.id, {}).get(
-                    "mobile",
-                ),
+                include_job_status=context.is_platform_admin,
                 include_created_by=False,
                 outreach_from_email=outreach_senders.get(website.id),
+                master_analytics_data=master_analytics.get(
+                    website.master_website_id,
+                    {},
+                )
+                if website.master_website_id is not None
+                else {},
             )
             for website in websites
         ],
         total_count=total_count,
+        has_more=has_more,
         indexed_count=indexed_count,
         website_count=website_count,
     )
@@ -527,16 +606,33 @@ def list_website_registry_facets(
     return WebsiteRegistryFacetsResponse(**get_website_registry_facets(db))
 
 
+@router.get(
+    "/registry-stats",
+    response_model=WebsiteRegistryStatsResponse,
+)
+def list_website_registry_stats(
+    db: WebsiteSession,
+) -> WebsiteRegistryStatsResponse:
+    website_count, indexed_count = get_website_registry_stats(db)
+    return WebsiteRegistryStatsResponse(
+        indexed_count=indexed_count,
+        website_count=website_count,
+    )
+
+
 @router.get("/corpus-words", response_model=WebsiteCorpusWordsResponse)
 def website_corpus_words(
     background_tasks: BackgroundTasks,
     db: WebsiteSession,
     website_ids: list[UUID] | None = Query(default=None, max_length=100),
 ) -> WebsiteCorpusWordsResponse:
-    job_ids = queue_stale_website_corpus_analysis(db, website_ids=website_ids)
+    response, job_ids = get_website_corpus_words_and_queue(
+        db,
+        website_ids=website_ids,
+    )
     if job_ids:
         background_tasks.add_task(enqueue_website_corpus_analysis_jobs, job_ids)
-    return get_website_corpus_words(db, website_ids=website_ids)
+    return response
 
 
 @router.get(
@@ -786,13 +882,12 @@ async def reclassify_website(
 @router.get("/{website_id}", response_model=WebsiteDetailResponse)
 def get_website_detail(
     website_id: UUID,
+    context: CurrentContext,
     db: WebsiteSession,
 ) -> WebsiteDetailResponse:
     website = db.scalar(
         select(Website)
         .options(
-            selectinload(Website.crawl),
-            selectinload(Website.hypestat_profile),
             selectinload(Website.search_keywords),
             selectinload(Website.contacts),
             selectinload(Website.services).selectinload(
@@ -807,48 +902,127 @@ def get_website_detail(
             detail="Website not found.",
         )
 
-    crawl_jobs = db.scalars(
-        select(WebsiteCrawlJob)
-        .where(WebsiteCrawlJob.website_url == website.website_url)
-        .order_by(WebsiteCrawlJob.created_at.desc(), WebsiteCrawlJob.id.desc())
-    ).all()
-    pagespeed_scans = db.scalars(
-        select(PageSpeedScan)
-        .where(PageSpeedScan.website_id == website.id)
-        .order_by(PageSpeedScan.scanned_at.desc(), PageSpeedScan.id.desc())
-        .limit(PAGESPEED_HISTORY_LIMIT)
-    ).all()
-    crawl_job_status = crawl_jobs[0].status if crawl_jobs else None
-    ahrefs_metrics = get_cached_website_ahrefs_metrics(website.id, db)
-    crawl_document = (
-        load_crawl_document(website.crawl.page_data_object_key)
-        if website.crawl is not None
+    master_analytics = get_master_analytics_by_ids(
+        [website.master_website_id]
+        if website.master_website_id is not None
+        else []
+    )
+    master_data = (
+        master_analytics.get(website.master_website_id, {})
+        if website.master_website_id is not None
+        else {}
+    )
+    crawl_jobs = (
+        db.scalars(
+            select(WebsiteCrawlJob)
+            .where(WebsiteCrawlJob.website_url == website.website_url)
+            .order_by(
+                WebsiteCrawlJob.created_at.desc(),
+                WebsiteCrawlJob.id.desc(),
+            )
+        ).all()
+        if context.is_platform_admin
+        else []
+    )
+    shared_pagespeed_scans = []
+    master_scan_data = master_data.get("pagespeed_scans")
+    if isinstance(master_scan_data, dict):
+        for scan in master_scan_data.values():
+            if not isinstance(scan, dict):
+                continue
+            strategy = scan.get("strategy")
+            if strategy not in ("desktop", "mobile"):
+                continue
+            summary = _master_pagespeed_summary(scan, strategy)
+            if summary is not None:
+                shared_pagespeed_scans.append(summary)
+    shared_pagespeed_scans.sort(
+        key=lambda scan: (scan.scanned_at, scan.id),
+        reverse=True,
+    )
+    hypestat_profile = None
+    if isinstance(master_data.get("hypestat"), dict):
+        hypestat_profile = WebsiteHypeStatProfileResponse.model_validate(
+            master_data["hypestat"]
+        )
+    shared_ahrefs_metrics = master_data.get("ahrefs_metrics")
+    ahrefs_metrics = None
+    if isinstance(shared_ahrefs_metrics, dict) and shared_ahrefs_metrics:
+        latest_shared_ahrefs = max(
+            shared_ahrefs_metrics.values(),
+            key=lambda metric: str(metric.get("fetched_at", "")),
+        )
+        latest_shared_ahrefs = {
+            **latest_shared_ahrefs,
+            "domain_rating_license_url": (
+                latest_shared_ahrefs.get("domain_rating_license_url")
+                or latest_shared_ahrefs.get("license_url")
+            ),
+        }
+        ahrefs_metrics = WebsiteAhrefsMetricsResponse.model_validate(
+            latest_shared_ahrefs
+        )
+    crawl_job_status = (
+        crawl_jobs[0].status
+        if context.is_platform_admin and crawl_jobs
         else None
+    )
+    latest_crawl = master_data.get("latest_crawl")
+    if not isinstance(latest_crawl, dict):
+        latest_crawl = {}
+    crawl_object_key = latest_crawl.get("object_key")
+    crawl_metadata = latest_crawl
+    if not isinstance(crawl_object_key, str) and website.crawl_id is not None:
+        crawl_metadata = get_master_crawls_by_ids([website.crawl_id]).get(
+            website.crawl_id,
+            {},
+        )
+        crawl_object_key = crawl_metadata.get("object_key")
+    crawl_document = (
+        load_crawl_document(crawl_object_key)
+        if isinstance(crawl_object_key, str)
+        else None
+    )
+    master_site_type = master_data.get("category")
+    if not isinstance(master_site_type, str):
+        master_site_type = website.category
+    shared_crawl_response = _master_crawl_response(
+        crawl_metadata,
+        crawl_document,
+        master_site_type,
     )
     return WebsiteDetailResponse(
         website=_website_response(
             website,
             crawl_job_status,
+            include_job_status=context.is_platform_admin,
             crawl_signals=_crawl_signals(crawl_document),
+            master_analytics_data=master_analytics.get(
+                website.master_website_id,
+                {},
+            )
+            if website.master_website_id is not None
+            else {},
         ),
+        master_analytics_data=master_data,
         contacts=[
             WebsiteContactResponse.model_validate(contact)
             for contact in website.contacts
         ],
-        crawl=(
-            load_crawl_response(website.crawl)
-            if website.crawl is not None
-            else None
-        ),
+        crawl=shared_crawl_response,
         pagespeed_scans=[
-            PageSpeedScanSummary.model_validate(scan)
-            for scan in pagespeed_scans
+            (
+                scan
+                if isinstance(scan, PageSpeedScanSummary)
+                else PageSpeedScanSummary.model_validate(scan)
+            )
+            for scan in shared_pagespeed_scans[:PAGESPEED_HISTORY_LIMIT]
         ],
         hypestat_profile=(
             WebsiteHypeStatProfileResponse.model_validate(
-                website.hypestat_profile
+                hypestat_profile
             )
-            if website.hypestat_profile is not None
+            if hypestat_profile is not None
             else None
         ),
         ahrefs_metrics=(
@@ -978,25 +1152,33 @@ def get_website_pagespeed_scan(
     website_id: UUID,
     scan_id: UUID,
     db: WebsiteSession,
-) -> PageSpeedScan:
-    if db.get(Website, website_id) is None:
+) -> PageSpeedScanSummary:
+    website = db.get(Website, website_id)
+    if website is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Website not found.",
         )
 
-    scan = db.scalar(
-        select(PageSpeedScan).where(
-            PageSpeedScan.id == scan_id,
-            PageSpeedScan.website_id == website_id,
-        )
+    master_data = get_master_analytics_by_ids(
+        [website.master_website_id]
+        if website.master_website_id is not None
+        else []
     )
-    if scan is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="PageSpeed scan not found.",
-        )
-    return scan
+    master_website_data = master_data.get(website.master_website_id, {})
+    master_scans = master_website_data.get("pagespeed_scans")
+    if isinstance(master_scans, dict):
+        master_scan = master_scans.get(str(scan_id))
+        if isinstance(master_scan, dict):
+            strategy = master_scan.get("strategy")
+            if strategy in ("desktop", "mobile"):
+                summary = _master_pagespeed_summary(master_scan, strategy)
+                if summary is not None:
+                    return summary
+    raise HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail="PageSpeed scan not found.",
+    )
 
 
 @router.post(
@@ -1080,7 +1262,6 @@ def update_website(
     website = db.scalar(
         select(Website)
         .options(
-            selectinload(Website.crawl),
             selectinload(Website.services).selectinload(
                 WebsiteService.service_type,
             ),
@@ -1120,6 +1301,10 @@ def update_website(
         website.domain = domain
         website.website_url = canonical_website_url(str(requested_website_url))
         website.domain_resolution_needed = False
+        website.master_website_id = get_or_create_master_website(
+            domain,
+            website.website_url,
+        )
     if "page_type" in changes:
         website.classification_manual = True
         if changes["page_type"] == "business_listing":
@@ -1129,6 +1314,8 @@ def update_website(
                 website.discovery_source = website.discovery_provider or "manual"
     for field, value in changes.items():
         setattr(website, field, value)
+    if website.master_website_id is None:
+        ensure_master_website_link(db, website)
     try:
         db.commit()
     except IntegrityError as exc:
@@ -1138,8 +1325,30 @@ def update_website(
             detail="A website with this domain already exists.",
         ) from exc
     db.refresh(website)
+    for field in ("category", "page_type", "site_topic", "language"):
+        if field in changes:
+            update_master_website_analytics(
+                website.master_website_id,
+                field,
+                changes[field],
+            )
     crawl_job_status = _crawl_job_statuses(db, [website]).get(website.website_url)
-    return _website_response(website, crawl_job_status)
+    master_analytics = get_master_analytics_by_ids(
+        [website.master_website_id]
+        if website.master_website_id is not None
+        else []
+    )
+    return _website_response(
+        website,
+        crawl_job_status if context.is_platform_admin else None,
+        include_job_status=context.is_platform_admin,
+        master_analytics_data=master_analytics.get(
+            website.master_website_id,
+            {},
+        )
+        if website.master_website_id is not None
+        else {},
+    )
 
 
 def _get_or_create_service_type(db: Session, name: str) -> ServiceType:
@@ -1193,57 +1402,26 @@ def _crawl_job_statuses(
     return statuses
 
 
-def _latest_pagespeed_scans(
-    db: Session,
-    websites: list[Website],
-) -> dict[UUID, dict[str, PageSpeedScan]]:
-    website_ids = [website.id for website in websites]
-    if not website_ids:
-        return {}
-    ranked_scans = (
-        select(
-            PageSpeedScan.id.label("scan_id"),
-            func.row_number()
-            .over(
-                partition_by=(
-                    PageSpeedScan.website_id,
-                    PageSpeedScan.strategy,
-                ),
-                order_by=(
-                    PageSpeedScan.scanned_at.desc(),
-                    PageSpeedScan.id.desc(),
-                ),
-            )
-            .label("scan_rank"),
-        )
-        .where(
-            PageSpeedScan.website_id.in_(website_ids),
-            PageSpeedScan.organization_id == websites[0].organization_id,
-        )
-        .subquery()
-    )
-    scans = db.scalars(
-        select(PageSpeedScan)
-        .join(ranked_scans, ranked_scans.c.scan_id == PageSpeedScan.id)
-        .where(ranked_scans.c.scan_rank == 1)
-    ).all()
-    latest: dict[UUID, dict[str, PageSpeedScan]] = {}
-    for scan in scans:
-        if scan.website_id is not None:
-            latest.setdefault(scan.website_id, {})[scan.strategy] = scan
-    return latest
-
-
 def _website_response(
     website: Website,
     crawl_job_status: str | None,
     *,
     outreach_from_email: str | None = None,
-    pagespeed_desktop: PageSpeedScan | None = None,
-    pagespeed_mobile: PageSpeedScan | None = None,
     crawl_signals: list[CrawlPageClassification] | None = None,
     include_created_by: bool = True,
+    include_job_status: bool = True,
+    master_analytics_data: dict[str, object] | None = None,
 ) -> WebsiteResponse:
+    master_data = master_analytics_data or {}
+    master_site = master_data.get("site")
+    if not isinstance(master_site, dict):
+        master_site = {}
+    master_hypestat = master_data.get("hypestat")
+    if not isinstance(master_hypestat, dict):
+        master_hypestat = {}
+    master_hypestat_payload = master_hypestat.get("payload")
+    if not isinstance(master_hypestat_payload, dict):
+        master_hypestat_payload = None
     emails_by_normalized: dict[str, str] = {}
     phones_by_normalized: dict[str, str] = {}
     for contact in website.contacts:
@@ -1254,9 +1432,51 @@ def _website_response(
         if phone:
             phones_by_normalized.setdefault(phone.casefold(), phone)
     hypestat_summary = _website_hypestat_summary(
-        website.hypestat_profile.payload
-        if website.hypestat_profile is not None
-        else None
+        master_hypestat_payload
+    )
+    master_desktop = _master_pagespeed_summary(
+        master_data.get("pagespeed_desktop"),
+        "desktop",
+    )
+    master_mobile = _master_pagespeed_summary(
+        master_data.get("pagespeed_mobile"),
+        "mobile",
+    )
+    master_ahrefs = master_data.get("ahrefs")
+    if not isinstance(master_ahrefs, dict):
+        master_ahrefs = {}
+    master_ahrefs_rating = master_ahrefs.get("domain_rating")
+    if master_ahrefs_rating is None:
+        master_ahrefs_rating = master_site.get("ahrefs_domain_rating")
+    category = (
+        master_data.get("category")
+        or master_site.get("category")
+        or website.category
+    )
+    page_type = (
+        master_data.get("page_type")
+        or master_site.get("page_type")
+        or website.page_type
+    )
+    topics = (
+        master_data.get("site_topic")
+        or master_site.get("site_topic")
+        or website.site_topic
+        or []
+    )
+    language = (
+        master_data.get("language")
+        or master_site.get("language")
+        or website.language
+    )
+    latest_crawl = master_data.get("latest_crawl")
+    if not isinstance(latest_crawl, dict):
+        latest_crawl = {}
+    master_ahrefs_license = master_ahrefs.get("license_url") or master_site.get(
+        "ahrefs_domain_rating_license_url",
+    )
+    master_ahrefs_fetched_at = master_ahrefs.get("fetched_at") or master_site.get(
+        "ahrefs_domain_rating_fetched_at",
     )
     return WebsiteResponse(
         id=website.id,
@@ -1285,17 +1505,29 @@ def _website_response(
         lead_score=website.lead_score,
         last_email_sent_at=website.last_email_sent_at,
         domain_resolution_needed=website.domain_resolution_needed,
-        favicon_url=website.favicon_url,
-        crawl_id=website.crawl_id,
-        is_crawled=website.crawl_id is not None,
-        crawl_job_status=(
-            crawl_job_status
-            or ("succeeded" if website.crawl_id is not None else None)
+        favicon_url=master_data.get("favicon_url") or website.favicon_url,
+        crawl_id=(
+            UUID(str(latest_crawl["id"]))
+            if latest_crawl.get("id")
+            else website.crawl_id
         ),
-        category=website.category,
-        page_type=website.page_type,
-        site_topic=website.site_topic,
-        language=website.language,
+        is_crawled=bool(latest_crawl) or website.crawl_id is not None,
+        crawl_job_status=(
+            (
+                crawl_job_status
+                or (
+                    "succeeded"
+                    if latest_crawl or website.crawl_id is not None
+                    else None
+                )
+            )
+            if include_job_status
+            else None
+        ),
+        category=category,
+        page_type=page_type,
+        site_topic=topics,
+        language=language,
         status=website.status,
         discovery_source=website.discovery_source,
         discovery_provider=website.discovery_provider,
@@ -1305,26 +1537,43 @@ def _website_response(
             if include_created_by and website.created_by_user is not None
             else None
         ),
-        crawled_at=website.crawl.crawled_at if website.crawl else None,
+        crawled_at=(
+            latest_crawl.get("crawled_at")
+        ),
         crawl_signals=crawl_signals or [],
-        ahrefs_domain_rating=website.ahrefs_domain_rating,
+        ahrefs_domain_rating=(
+            master_ahrefs_rating
+            if master_ahrefs_rating is not None
+            else website.ahrefs_domain_rating
+        ),
         ahrefs_domain_rating_license_url=(
-            website.ahrefs_domain_rating_license_url
+            master_ahrefs_license or website.ahrefs_domain_rating_license_url
         ),
         ahrefs_domain_rating_fetched_at=(
-            website.ahrefs_domain_rating_fetched_at
+            master_ahrefs_fetched_at or website.ahrefs_domain_rating_fetched_at
         ),
-        pagespeed_desktop=(
-            PageSpeedScanSummary.model_validate(pagespeed_desktop)
-            if pagespeed_desktop is not None
-            else None
-        ),
-        pagespeed_mobile=(
-            PageSpeedScanSummary.model_validate(pagespeed_mobile)
-            if pagespeed_mobile is not None
-            else None
-        ),
+        pagespeed_desktop=master_desktop,
+        pagespeed_mobile=master_mobile,
         **hypestat_summary,
+    )
+
+
+def _master_pagespeed_summary(
+    payload: object,
+    strategy: Literal["desktop", "mobile"],
+) -> PageSpeedScanSummary | None:
+    if not isinstance(payload, dict) or not {
+        "id",
+        "website_url",
+        "category_scores",
+        "scanned_at",
+    }.issubset(payload):
+        return None
+    return PageSpeedScanSummary.model_validate(
+        {
+            **payload,
+            "strategy": strategy,
+        }
     )
 
 
@@ -1340,6 +1589,26 @@ def _crawl_signals(
         CrawlPageClassification.model_validate(page)
         for page in pages
     ]
+
+
+def _master_crawl_response(
+    crawl: dict[str, object],
+    document: dict[str, object] | None,
+    site_type: str | None,
+) -> WebsiteCrawlResponse | None:
+    if document is None or not crawl.get("id"):
+        return None
+    return WebsiteCrawlResponse.model_validate(
+        {
+            **document,
+            "id": crawl["id"],
+            "website_url": crawl.get("website_url"),
+            "source": crawl.get("source") or "crawler",
+            "crawled_at": crawl.get("crawled_at"),
+            "site_type": site_type,
+            "classification_signals": document.get("pages", []),
+        }
+    )
 
 
 def _get_website_for_context(

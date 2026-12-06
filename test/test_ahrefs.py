@@ -6,9 +6,11 @@ from sqlalchemy import select
 from app.models import (
     UserProviderCredential,
     Website,
-    WebsiteAhrefsMetrics,
+    WebsiteAhrefsUsage,
 )
-from conftest import TestingSessionLocal
+from app.master_models import MasterWebsite
+from app.services.master_websites import get_or_create_master_website
+from conftest import TestingMasterSessionLocal, TestingSessionLocal
 
 
 def _save_ahrefs_key() -> str:
@@ -125,6 +127,17 @@ def test_discovery_domain_ratings_use_saved_values_and_fetch_missing(
             ahrefs_domain_rating_license_url="https://ahrefs.com/cached",
             ahrefs_domain_rating_fetched_at=datetime.now(timezone.utc),
         )
+        cached.master_website_id = get_or_create_master_website(
+            cached.domain,
+            cached.website_url,
+            {
+                "ahrefs": {
+                    "domain_rating": 21.5,
+                    "license_url": "https://ahrefs.com/cached",
+                    "fetched_at": datetime.now(timezone.utc).isoformat(),
+                }
+            },
+        )
         missing = Website(
             website_url="https://missing-rating.example/",
             domain="missing-rating.example",
@@ -196,11 +209,15 @@ def test_discovery_domain_ratings_use_saved_values_and_fetch_missing(
     with TestingSessionLocal() as db:
         saved_website = db.get(Website, missing_website_id)
         assert saved_website is not None
-        assert saved_website.ahrefs_domain_rating == 43.5
-        assert saved_website.ahrefs_domain_rating_license_url == (
+        master_website_id = saved_website.master_website_id
+    with TestingMasterSessionLocal() as db:
+        saved_master = db.get(MasterWebsite, master_website_id)
+        assert saved_master is not None
+        assert saved_master.ahrefs_domain_rating == 43.5
+        assert saved_master.ahrefs_domain_rating_license_url == (
             "https://ahrefs.com/missing"
         )
-        assert saved_website.ahrefs_domain_rating_fetched_at is not None
+        assert saved_master.ahrefs_domain_rating_fetched_at is not None
 
 
 def test_discovery_domain_ratings_explain_missing_api_key(client):
@@ -320,13 +337,13 @@ def test_ahrefs_site_metrics_are_cached_and_returned_in_website_detail(
     assert detail_response.json()["website"]["ahrefs_domain_rating"] == 42.5
     assert len(requests) == 3
     with TestingSessionLocal() as db:
-        metrics = db.scalar(
-            select(WebsiteAhrefsMetrics).where(
-                WebsiteAhrefsMetrics.website_id == website_id
+        usage = db.scalar(
+            select(WebsiteAhrefsUsage).where(
+                WebsiteAhrefsUsage.website_id == website_id
             )
         )
-        assert metrics is not None
-        assert metrics.units_used == 103
+        assert usage is not None
+        assert usage.units_used == 103
 
 
 def test_ahrefs_free_key_returns_domain_rating_without_paid_metrics(
@@ -391,12 +408,16 @@ def test_ahrefs_free_key_returns_domain_rating_without_paid_metrics(
     assert detail_response.json()["website"]["ahrefs_domain_rating"] == 35.0
     with TestingSessionLocal() as db:
         assert db.scalar(
-            select(WebsiteAhrefsMetrics).where(
-                WebsiteAhrefsMetrics.website_id == website_id
+            select(WebsiteAhrefsUsage).where(
+                WebsiteAhrefsUsage.website_id == website_id
             )
         ) is None
         website = db.get(Website, website_id)
         assert website is not None
-        assert website.ahrefs_domain_rating_license_url == (
+        master_website_id = website.master_website_id
+    with TestingMasterSessionLocal() as db:
+        master = db.get(MasterWebsite, master_website_id)
+        assert master is not None
+        assert master.ahrefs_domain_rating_license_url == (
             "https://ahrefs.com/license"
         )

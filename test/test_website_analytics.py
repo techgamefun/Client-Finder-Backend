@@ -1,14 +1,19 @@
 from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 
-from conftest import TestingSessionLocal
-from app.models import (
-    PageSpeedScan,
-    SearchKeyword,
-    Website,
-    WebsiteCorpusAnalysis,
+from conftest import (
+    TestingMasterSessionLocal,
+    TestingSessionLocal,
     WebsiteCrawl,
-    WebsiteHypeStatProfile,
 )
+from app.master_models import (
+    MasterCorpusAnalysis,
+    MasterHypeStatProfile,
+    MasterPageSpeedScan,
+    MasterCorpusWord,
+    MasterWebsite,
+)
+from app.models import SearchKeyword, Website
 
 
 def test_website_analytics_aggregates_all_sites_and_latest_pagespeed(client):
@@ -56,73 +61,77 @@ def test_website_analytics_aggregates_all_sites_and_latest_pagespeed(client):
         uncrawled.search_keywords.append(discovery_keyword)
         db.add_all(
             [
-                WebsiteCorpusAnalysis(
-                    website_id=crawled.id,
-                    words=[
-                        {
-                            "word": "SaaS",
-                            "score": 1.0,
-                            "is_phrase": False,
-                        },
-                        {
-                            "word": "strategy",
-                            "score": 1.0,
-                            "is_phrase": False,
-                        },
-                        {
-                            "word": "business intelligence",
-                            "score": 2.0,
-                            "is_phrase": True,
-                        },
-                    ],
+                MasterCorpusAnalysis(
+                    master_website_id=crawled.master_website_id,
                     algorithm_version=2,
                     source_crawled_at=crawl.crawled_at,
                     computed_at=now,
                 ),
-                PageSpeedScan(
-                    website_id=crawled.id,
+                MasterCorpusWord(
+                    master_website_id=crawled.master_website_id,
+                    word="SaaS",
+                    score=1.0,
+                    is_phrase=False,
+                ),
+                MasterCorpusWord(
+                    master_website_id=crawled.master_website_id,
+                    word="strategy",
+                    score=1.0,
+                    is_phrase=False,
+                ),
+                MasterCorpusWord(
+                    master_website_id=crawled.master_website_id,
+                    word="business intelligence",
+                    score=2.0,
+                    is_phrase=True,
+                ),
+                MasterPageSpeedScan(
+                    id=uuid4(),
+                    master_website_id=crawled.master_website_id,
                     website_url=crawled.website_url,
                     strategy="desktop",
-                    category_scores={
-                        "performance": 40,
-                        "accessibility": 60,
-                        "best-practices": 70,
-                        "seo": 80,
-                    },
+                    performance=40,
+                    accessibility=60,
+                    best_practices=70,
+                    seo=80,
                     scanned_at=now - timedelta(days=1),
                 ),
-                PageSpeedScan(
-                    website_id=crawled.id,
+                MasterPageSpeedScan(
+                    id=uuid4(),
+                    master_website_id=crawled.master_website_id,
                     website_url=crawled.website_url,
                     strategy="desktop",
-                    category_scores={
-                        "performance": 92,
-                        "accessibility": 88,
-                        "best-practices": 94,
-                        "seo": 100,
-                    },
+                    performance=92,
+                    accessibility=88,
+                    best_practices=94,
+                    seo=100,
                     scanned_at=now,
                 ),
-                PageSpeedScan(
-                    website_id=crawled.id,
+                MasterPageSpeedScan(
+                    id=uuid4(),
+                    master_website_id=crawled.master_website_id,
                     website_url=crawled.website_url,
                     strategy="mobile",
-                    category_scores={
-                        "performance": 48,
-                        "accessibility": 90,
-                        "best-practices": 80,
-                        "seo": 100,
-                    },
+                    performance=48,
+                    accessibility=90,
+                    best_practices=80,
+                    seo=100,
                     scanned_at=now,
                 ),
-                WebsiteHypeStatProfile(
-                    website_id=crawled.id,
+                MasterHypeStatProfile(
+                    master_website_id=crawled.master_website_id,
                     status="succeeded",
-                    payload={"data": {}},
+                    raw_payload={"data": {}},
                 ),
             ]
         )
         db.commit()
+        crawled_master_id = crawled.master_website_id
+        uncrawled_master_id = uncrawled.master_website_id
+    with TestingMasterSessionLocal() as master_db:
+        master_db.get(MasterWebsite, crawled_master_id).ahrefs_domain_rating = 70
+        master_db.get(MasterWebsite, uncrawled_master_id).ahrefs_domain_rating = 30
+        master_db.commit()
 
     response = client.get("/api/v1/websites/analytics")
 
@@ -210,14 +219,21 @@ def test_website_analytics_excludes_corpus_terms_from_older_crawl(client):
         )
         db.add(website)
         db.flush()
-        db.add(
-            WebsiteCorpusAnalysis(
-                website_id=website.id,
-                words=[{"word": "stale", "score": 1.0, "is_phrase": False}],
-                algorithm_version=2,
-                source_crawled_at=now - timedelta(days=1),
-                computed_at=now,
-            ),
+        db.add_all(
+            [
+                MasterCorpusAnalysis(
+                    master_website_id=website.master_website_id,
+                    algorithm_version=2,
+                    source_crawled_at=now - timedelta(days=1),
+                    computed_at=now,
+                ),
+                MasterCorpusWord(
+                    master_website_id=website.master_website_id,
+                    word="stale",
+                    score=1.0,
+                    is_phrase=False,
+                ),
+            ],
         )
         db.commit()
 

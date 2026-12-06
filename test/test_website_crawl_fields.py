@@ -1,9 +1,24 @@
 from sqlalchemy import select
+from uuid import uuid4
 
-from app.models import Contact, Website, WebsiteCrawl
-from app.services.crawl_storage import load_crawl_document, load_crawl_response
+from app.models import Contact, Website
+from conftest import WebsiteCrawl
+from app.services.crawl_storage import (
+    load_crawl_document,
+    load_crawl_response,
+    new_crawl_object_key,
+)
 from app.services.website_crawler import CrawlData, _persist_crawl
+from app.services.website_registry import website_favicon_url
 from conftest import TestingSessionLocal
+
+
+def test_new_crawl_object_keys_are_not_organization_scoped():
+    crawl_id = uuid4()
+
+    assert new_crawl_object_key(crawl_id).startswith(
+        f"website-crawls/{crawl_id}/"
+    )
 
 
 def test_crawl_data_parses_site_type_from_crawler_response():
@@ -63,6 +78,7 @@ def test_persist_crawl_stores_home_blog_and_service_pages(client):
     assert response.service_page_url == "https://example.com/services"
     assert response.service_content == "Our services."
     assert website is not None
+    assert website.favicon_url == website_favicon_url(data.website_url)
     assert website.language == "fr-CA"
     assert website.site_topic == ["real estate", "property management"]
     document = load_crawl_document(crawl.page_data_object_key)

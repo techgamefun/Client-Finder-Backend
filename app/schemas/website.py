@@ -155,7 +155,13 @@ class WebsiteResponse(BaseModel):
 
 class WebsiteRegistryPageResponse(BaseModel):
     items: list[WebsiteResponse]
-    total_count: int
+    total_count: int | None
+    has_more: bool
+    indexed_count: int
+    website_count: int
+
+
+class WebsiteRegistryStatsResponse(BaseModel):
     indexed_count: int
     website_count: int
 
@@ -304,6 +310,7 @@ class WebsiteAhrefsMetricsResponse(BaseModel):
 
 class WebsiteDetailResponse(BaseModel):
     website: WebsiteResponse
+    master_analytics_data: dict[str, Any] = Field(default_factory=dict)
     contacts: list["WebsiteContactResponse"] = Field(default_factory=list)
     crawl: WebsiteCrawlResponse | None
     pagespeed_scans: list[PageSpeedScanSummary] = Field(default_factory=list)

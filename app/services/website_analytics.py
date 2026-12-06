@@ -1,17 +1,14 @@
 from datetime import datetime, timezone
 from statistics import median
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy import func, literal, select
 from sqlalchemy.orm import Session
 
 from app.models import (
-    PageSpeedScan,
     SearchKeyword,
     Website,
-    WebsiteCorpusAnalysis,
-    WebsiteCrawl,
-    WebsiteHypeStatProfile,
     website_search_keywords,
 )
 from app.schemas.website_analytics import (
@@ -26,6 +23,10 @@ from app.schemas.website_analytics import (
     WebsiteKeywordTerm,
 )
 from app.tenant_context import TenantContext
+from app.services.master_websites import (
+    get_master_analytics_by_ids,
+    get_master_crawls_by_ids,
+)
 
 
 PAGE_SPEED_CATEGORIES = (
@@ -90,16 +91,52 @@ def build_website_analytics(
         Website.discovery_provider,
         Website.discovery_source,
     )
-    rating_values = [
-        float(value)
-        for value in db.scalars(
-            select(Website.ahrefs_domain_rating).where(
-                website_scope,
-                Website.ahrefs_domain_rating.is_not(None),
-            ),
+    websites = db.scalars(
+        select(Website).where(website_scope).order_by(Website.domain),
+    ).all()
+    master_analytics = get_master_analytics_by_ids(
+        website.master_website_id
+        for website in websites
+        if website.master_website_id is not None
+    )
+    master_crawls = get_master_crawls_by_ids(
+        website.crawl_id
+        for website in websites
+        if website.crawl_id is not None
+    )
+    rating_values = []
+    latest_scans_by_strategy: dict[str, list[dict[str, Any]]] = {
+        "desktop": [],
+        "mobile": [],
+    }
+    pagespeed_website_ids: set[UUID] = set()
+    hypestat_count = 0
+    for website in websites:
+        analytics = (
+            master_analytics.get(website.master_website_id, {})
+            if website.master_website_id is not None
+            else {}
         )
-        if value is not None
-    ]
+        ahrefs = analytics.get("ahrefs")
+        site = analytics.get("site")
+        rating = ahrefs.get("domain_rating") if isinstance(ahrefs, dict) else None
+        if rating is None and isinstance(site, dict):
+            rating = site.get("ahrefs_domain_rating")
+        if isinstance(rating, (int, float)):
+            rating_values.append(float(rating))
+        profile = analytics.get("hypestat")
+        if (
+            isinstance(profile, dict)
+            and profile.get("status") == "succeeded"
+            and isinstance(profile.get("payload"), dict)
+        ):
+            hypestat_count += 1
+        for strategy in ("desktop", "mobile"):
+            scan = analytics.get(f"pagespeed_{strategy}")
+            scores = scan.get("category_scores") if isinstance(scan, dict) else None
+            if isinstance(scores, dict):
+                latest_scans_by_strategy[strategy].append(scores)
+                pagespeed_website_ids.add(website.id)
     rating_distribution = [
         WebsiteAnalyticsBreakdown(
             key=label,
@@ -112,73 +149,21 @@ def build_website_analytics(
         for label, lower, upper in DOMAIN_RATING_BANDS
     ]
 
-    latest_scans = (
-        select(
-            PageSpeedScan.website_id.label("website_id"),
-            PageSpeedScan.strategy.label("strategy"),
-            PageSpeedScan.category_scores.label("category_scores"),
-            func.row_number()
-            .over(
-                partition_by=(
-                    PageSpeedScan.website_id,
-                    PageSpeedScan.strategy,
-                ),
-                order_by=(
-                    PageSpeedScan.scanned_at.desc(),
-                    PageSpeedScan.id.desc(),
-                ),
-            )
-            .label("row_number"),
-        )
-        .join(
-            Website,
-            (Website.id == PageSpeedScan.website_id)
-            & (Website.organization_id == PageSpeedScan.organization_id),
-        )
-        .where(
-            Website.organization_id == organization_id,
-            PageSpeedScan.website_id.is_not(None),
-        )
-        .subquery()
-    )
-    latest_scan_rows = db.execute(
-        select(
-            latest_scans.c.website_id,
-            latest_scans.c.strategy,
-            latest_scans.c.category_scores,
-        ).where(latest_scans.c.row_number == 1),
-    ).all()
     pagespeed_by_strategy = {
         "desktop": _pagespeed_summary(
-            row.category_scores
-            for row in latest_scan_rows
-            if row.strategy == "desktop"
+            latest_scans_by_strategy["desktop"],
         ),
         "mobile": _pagespeed_summary(
-            row.category_scores
-            for row in latest_scan_rows
-            if row.strategy == "mobile"
+            latest_scans_by_strategy["mobile"],
         ),
     }
-
-    hypestat_count = int(
-        db.scalar(
-            select(func.count(WebsiteHypeStatProfile.website_id)).where(
-                WebsiteHypeStatProfile.organization_id == organization_id,
-                WebsiteHypeStatProfile.status == "succeeded",
-                WebsiteHypeStatProfile.payload.is_not(None),
-            ),
-        )
-        or 0
-    )
-    pagespeed_any_count = len(
-        {row.website_id for row in latest_scan_rows},
-    )
+    pagespeed_any_count = len(pagespeed_website_ids)
     desktop_count = pagespeed_by_strategy["desktop"].scanned_websites
     mobile_count = pagespeed_by_strategy["mobile"].scanned_websites
     content_keywords = _content_keyword_analytics(
-        db,
-        organization_id=organization_id,
+        websites,
+        master_analytics,
+        master_crawls,
         crawled_websites=crawled_websites,
     )
     discovery_keywords = _discovery_keyword_analytics(
@@ -220,45 +205,38 @@ def build_website_analytics(
 
 
 def _content_keyword_analytics(
-    db: Session,
+    websites: list[Website],
+    master_analytics: dict[UUID, dict[str, object]],
+    master_crawls: dict[UUID, dict[str, object]],
     *,
-    organization_id: Any,
     crawled_websites: int,
 ) -> WebsiteContentKeywordAnalytics:
-    rows = db.execute(
-        select(
-            WebsiteCorpusAnalysis.words,
-            WebsiteCorpusAnalysis.algorithm_version,
-            WebsiteCorpusAnalysis.source_crawled_at,
-            WebsiteCrawl.crawled_at,
-        )
-        .join(
-            Website,
-            (Website.id == WebsiteCorpusAnalysis.website_id)
-            & (Website.organization_id == WebsiteCorpusAnalysis.organization_id),
-        )
-        .join(WebsiteCrawl, WebsiteCrawl.id == Website.crawl_id)
-        .where(
-            Website.organization_id == organization_id,
-            WebsiteCorpusAnalysis.organization_id == organization_id,
-            WebsiteCrawl.organization_id == organization_id,
-        )
-        .execution_options(yield_per=500)
-    )
     word_counts: dict[str, int] = {}
     phrase_counts: dict[str, int] = {}
     analyzed_websites = 0
-    for row in rows:
+    for website in websites:
+        if website.crawl_id is None or website.master_website_id is None:
+            continue
+        crawl = master_crawls.get(website.crawl_id)
+        analytics = master_analytics.get(website.master_website_id, {})
+        corpus = analytics.get("corpus")
+        if not isinstance(crawl, dict) or not isinstance(corpus, dict):
+            continue
+        crawled_at = _parse_datetime(crawl.get("crawled_at"))
+        source_crawled_at = _parse_datetime(corpus.get("source_crawled_at"))
         if (
-            row.algorithm_version != CORPUS_ANALYSIS_VERSION
-            or row.source_crawled_at is None
-            or _as_utc(row.source_crawled_at) != _as_utc(row.crawled_at)
+            corpus.get("algorithm_version") != CORPUS_ANALYSIS_VERSION
+            or crawled_at is None
+            or source_crawled_at is None
+            or _as_utc(source_crawled_at) != _as_utc(crawled_at)
         ):
             continue
         analyzed_websites += 1
         per_site_words: set[str] = set()
         per_site_phrases: set[str] = set()
-        for item in row.words or []:
+        words = corpus.get("words")
+        word_rows = words if isinstance(words, list) else []
+        for item in word_rows:
             if not isinstance(item, dict):
                 continue
             value = item.get("word")
@@ -422,3 +400,11 @@ def _as_utc(value: datetime) -> datetime:
     if value.tzinfo is None:
         return value.replace(tzinfo=timezone.utc)
     return value.astimezone(timezone.utc)
+
+
+def _parse_datetime(value: object) -> datetime | None:
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, str):
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return None

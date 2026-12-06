@@ -1,13 +1,17 @@
+import logging
 from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from app.api.deps import get_db
+from app.api.deps import get_db, require_authenticated_context
 from app.schemas.website_crawl import (
     WebsiteCrawlBatchExcludedResponse,
+    WebsiteCrawlBatchImportRequest,
+    WebsiteCrawlBatchImportResponse,
     WebsiteCrawlBatchJobResponse,
     WebsiteCrawlBatchRequest,
     WebsiteCrawlBatchResponse,
@@ -35,13 +39,52 @@ from app.services.crawl_jobs import (
 from app.services.manual_website_completion import (
     complete_failed_website_crawl_manually,
 )
-from app.tenant_context import get_tenant_context
+from app.services.website_crawl_imports import (
+    create_website_crawl_import,
+    get_website_crawl_import,
+)
+from app.tenant_context import TenantContext, get_tenant_context
 
 
 router = APIRouter(
     prefix="/crawler",
     tags=["Website Crawler"],
 )
+website_add_router = APIRouter(
+    prefix="/websites",
+    tags=["Websites"],
+)
+
+logger = logging.getLogger(__name__)
+
+
+def _persistence_error(
+    db: Session,
+    action: str,
+    exc: SQLAlchemyError | RuntimeError,
+) -> HTTPException:
+    db.rollback()
+    logger.error(
+        "Could not %s website crawl records.",
+        action,
+        exc_info=(type(exc), exc, exc.__traceback__),
+    )
+    if isinstance(exc, ProgrammingError) and action == "start website import":
+        detail = (
+            "Database schema/query error (ProgrammingError). Verify that the "
+            "website_crawl_batch_imports table exists in the API's tenant "
+            "database and that migrations are current; check API server logs "
+            "for the underlying error."
+        )
+    else:
+        detail = (
+            f"Database operation failed ({type(exc).__name__}). "
+            "Check the API server logs for details."
+        )
+    return HTTPException(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        detail=detail,
+    )
 
 
 def _group_assignment_owner(
@@ -59,8 +102,8 @@ def _group_assignment_owner(
     return context.organization_id, context.user_id
 
 
-@router.post(
-    "/crawl/batch",
+@website_add_router.post(
+    "/add-websites",
     response_model=WebsiteCrawlBatchResponse,
     status_code=status.HTTP_202_ACCEPTED,
 )
@@ -72,14 +115,19 @@ async def crawl_websites(
         payload.group_id,
         payload.new_group_name,
     )
-    jobs, excluded = await create_website_crawl_jobs(
-        [str(website_url) for website_url in payload.website_urls],
-        db,
-        group_id=payload.group_id,
-        new_group_name=payload.new_group_name,
-        organization_id=organization_id,
-        created_by_user_id=created_by_user_id,
-    )
+    try:
+        jobs, excluded = await create_website_crawl_jobs(
+            [str(website_url) for website_url in payload.website_urls],
+            db,
+            group_id=payload.group_id,
+            new_group_name=payload.new_group_name,
+            organization_id=organization_id,
+            created_by_user_id=created_by_user_id,
+            queue_hypestat=True,
+            queue_ahrefs=True,
+        )
+    except (SQLAlchemyError, RuntimeError) as exc:
+        raise _persistence_error(db, "queue websites", exc) from exc
     return WebsiteCrawlBatchResponse(
         jobs=[
             WebsiteCrawlBatchJobResponse(
@@ -99,8 +147,55 @@ async def crawl_websites(
     )
 
 
-@router.post(
-    "/crawl",
+@website_add_router.post(
+    "/add-websites/imports",
+    response_model=WebsiteCrawlBatchImportResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def start_website_crawl_import(
+    payload: WebsiteCrawlBatchImportRequest,
+    db: Annotated[Session, Depends(get_db)],
+    context: Annotated[
+        TenantContext,
+        Depends(require_authenticated_context),
+    ],
+) -> WebsiteCrawlBatchImportResponse:
+    if context.user_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Sign in to import websites.",
+        )
+    try:
+        return await run_in_threadpool(
+            create_website_crawl_import,
+            db,
+            [str(website_url) for website_url in payload.website_urls],
+            organization_id=context.organization_id,
+            created_by_user_id=context.user_id,
+            group_id=payload.group_id,
+            new_group_name=payload.new_group_name,
+        )
+    except (SQLAlchemyError, RuntimeError) as exc:
+        raise _persistence_error(db, "start website import", exc) from exc
+
+
+@website_add_router.get(
+    "/add-websites/imports/{import_id}",
+    response_model=WebsiteCrawlBatchImportResponse,
+)
+def website_crawl_import_status(
+    import_id: UUID,
+    db: Annotated[Session, Depends(get_db)],
+    _context: Annotated[
+        TenantContext,
+        Depends(require_authenticated_context),
+    ],
+) -> WebsiteCrawlBatchImportResponse:
+    return get_website_crawl_import(import_id, db)
+
+
+@website_add_router.post(
+    "/add-website",
     response_model=WebsiteCrawlJobResponse,
     status_code=status.HTTP_202_ACCEPTED,
 )
@@ -119,6 +214,8 @@ async def crawl_website(
         new_group_name=payload.new_group_name,
         organization_id=organization_id,
         created_by_user_id=created_by_user_id,
+        queue_hypestat=True,
+        queue_ahrefs=True,
     )
     return await run_in_threadpool(get_website_crawl_job, job.id, db)
 

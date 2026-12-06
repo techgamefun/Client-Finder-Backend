@@ -1,25 +1,106 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import uuid4
 
+import pytest
 from sqlalchemy import select, update
 
-from conftest import TestingSessionLocal, store_test_crawl_document
+from app.api import websites as websites_api
+from app.services import website_registry_query
+from conftest import (
+    TestingMasterSessionLocal,
+    TestingSessionLocal,
+    WebsiteCrawl,
+    store_test_crawl_document,
+)
+from app.master_models import (
+    MasterHypeStatProfile,
+    MasterPageSpeedScan,
+    MasterWebsite,
+)
 from app.models import (
     Contact,
     ExcludedDomain,
     Organization,
-    PageSpeedScan,
     PageSpeedScanJob,
     SearchKeyword,
     ServiceType,
     Website,
-    WebsiteCrawl,
     WebsiteCrawlJob,
     WebsiteGroup,
-    WebsiteHypeStatProfile,
     WebsiteService,
 )
+
+
+def _update_master_website(master_website_id, **values):
+    with TestingMasterSessionLocal() as db:
+        website = db.get(MasterWebsite, master_website_id)
+        for key, value in values.items():
+            setattr(website, key, value)
+        db.commit()
+
+
+def _add_pagespeed_scan(master_website_id, website_url, strategy, scores, scanned_at):
+    with TestingMasterSessionLocal() as db:
+        db.add(
+            MasterPageSpeedScan(
+                id=uuid4(),
+                master_website_id=master_website_id,
+                website_url=website_url,
+                strategy=strategy,
+                performance=scores["performance"],
+                accessibility=scores["accessibility"],
+                best_practices=scores["best-practices"],
+                seo=scores["seo"],
+                scanned_at=scanned_at,
+            )
+        )
+        db.commit()
+
+
+def test_registry_page_logs_endpoint_exceptions(client, monkeypatch, caplog):
+    def fail_registry_query(*_args, **_kwargs):
+        raise RuntimeError("registry query failed")
+
+    monkeypatch.setattr(
+        websites_api,
+        "get_website_registry_page",
+        fail_registry_query,
+    )
+    caplog.set_level("ERROR", logger="app.api.websites")
+
+    with pytest.raises(RuntimeError, match="registry query failed"):
+        client.get("/api/v1/websites/registry-page")
+
+    assert "GET /api/v1/websites/registry-page failed" in caplog.text
+    assert "registry query failed" in caplog.text
+
+
+def test_registry_stats_can_load_separately_from_the_page(client):
+    with TestingSessionLocal() as db:
+        db.add(
+            Website(
+                website_url="https://registry-stats.example/",
+                domain="registry-stats.example",
+                discovery_source="manual",
+            )
+        )
+        db.commit()
+
+    page_response = client.get(
+        "/api/v1/websites/registry-page",
+        params={"include_counts": "false"},
+    )
+    stats_response = client.get("/api/v1/websites/registry-stats")
+
+    assert page_response.status_code == 200
+    assert page_response.json()["website_count"] == 0
+    assert page_response.json()["indexed_count"] == 0
+    assert stats_response.status_code == 200
+    assert stats_response.json() == {
+        "indexed_count": 0,
+        "website_count": 1,
+    }
 
 
 def test_websites_endpoint_returns_domain_and_crawl_details(client):
@@ -397,11 +478,12 @@ def test_websites_endpoint_returns_hypestat_table_summaries(client):
         )
         db.add(website)
         db.flush()
-        db.add(
-            WebsiteHypeStatProfile(
-                website_id=website.id,
-                status="succeeded",
-                payload={
+        with TestingMasterSessionLocal() as master_db:
+            master_db.add(
+                MasterHypeStatProfile(
+                    master_website_id=website.master_website_id,
+                    status="succeeded",
+                    raw_payload={
                     "entry": {
                         "domain": "metrics.example",
                         "status": "ok",
@@ -430,9 +512,10 @@ def test_websites_endpoint_returns_hypestat_table_summaries(client):
                         },
                     },
                     "meta": {"count": 1},
-                },
+                    },
+                )
             )
-        )
+            master_db.commit()
         db.commit()
         website_id = website.id
 
@@ -477,6 +560,12 @@ def test_website_registry_page_includes_current_user_domain_rating(client):
                 )
             db.add(website)
             db.flush()
+            if domain == "ahrefs-dr.example":
+                _update_master_website(
+                    website.master_website_id,
+                    ahrefs_domain_rating=42.7,
+                    ahrefs_domain_rating_license_url="https://ahrefs.com/license",
+                )
             websites.append(website)
         db.commit()
         website_id = websites[0].id
@@ -742,107 +831,82 @@ def test_website_registry_page_filters_and_paginates_on_the_backend(client):
             )
             db.add(website)
             db.flush()
+            _update_master_website(
+                website.master_website_id,
+                site_topic=topics,
+                category=website.category,
+                page_type=website.page_type,
+                ahrefs_domain_rating=website.ahrefs_domain_rating,
+            )
             if domain == "alpha.example":
-                db.add_all(
-                    [
-                        PageSpeedScan(
-                            website_id=website.id,
-                            website_url=website.website_url,
-                            strategy="desktop",
-                            category_scores={
-                                "performance": 25,
-                                "accessibility": 60,
-                                "best-practices": 65,
-                                "seo": 70,
-                            },
-                            scanned_at=datetime(
-                                2026,
-                                10,
-                                1,
-                                tzinfo=timezone.utc,
-                            ),
-                        ),
-                        PageSpeedScan(
-                            website_id=website.id,
-                            website_url=website.website_url,
-                            strategy="desktop",
-                            category_scores={
-                                "performance": 75,
-                                "accessibility": 89,
-                                "best-practices": 77,
-                                "seo": 100,
-                            },
-                            scanned_at=datetime(
-                                2026,
-                                11,
-                                20,
-                                tzinfo=timezone.utc,
-                            ),
-                        ),
-                        PageSpeedScan(
-                            website_id=website.id,
-                            website_url=website.website_url,
-                            strategy="mobile",
-                            category_scores={
-                                "performance": 59,
-                                "accessibility": 95,
-                                "best-practices": 73,
-                                "seo": 100,
-                            },
-                            scanned_at=datetime(
-                                2026,
-                                11,
-                                20,
-                                tzinfo=timezone.utc,
-                            ),
-                        ),
-                    ]
+                _add_pagespeed_scan(
+                    website.master_website_id,
+                    website.website_url,
+                    "desktop",
+                    {
+                        "performance": 25,
+                        "accessibility": 60,
+                        "best-practices": 65,
+                        "seo": 70,
+                    },
+                    datetime(2026, 10, 1, tzinfo=timezone.utc),
+                )
+                _add_pagespeed_scan(
+                    website.master_website_id,
+                    website.website_url,
+                    "desktop",
+                    {
+                        "performance": 75,
+                        "accessibility": 89,
+                        "best-practices": 77,
+                        "seo": 100,
+                    },
+                    datetime(2026, 11, 20, tzinfo=timezone.utc),
+                )
+                _add_pagespeed_scan(
+                    website.master_website_id,
+                    website.website_url,
+                    "mobile",
+                    {
+                        "performance": 59,
+                        "accessibility": 95,
+                        "best-practices": 73,
+                        "seo": 100,
+                    },
+                    datetime(2026, 11, 20, tzinfo=timezone.utc),
                 )
             elif domain == "bravo.example":
-                db.add_all(
-                    [
-                        PageSpeedScan(
-                            website_id=website.id,
-                            website_url=website.website_url,
-                            strategy="desktop",
-                            category_scores={
-                                "performance": 60,
-                                "accessibility": 80,
-                                "best-practices": 80,
-                                "seo": 85,
-                            },
-                            scanned_at=datetime(
-                                2026,
-                                11,
-                                19,
-                                tzinfo=timezone.utc,
-                            ),
-                        ),
-                        PageSpeedScan(
-                            website_id=website.id,
-                            website_url=website.website_url,
-                            strategy="mobile",
-                            category_scores={
-                                "performance": 40,
-                                "accessibility": 90,
-                                "best-practices": 70,
-                                "seo": 90,
-                            },
-                            scanned_at=datetime(
-                                2026,
-                                11,
-                                19,
-                                tzinfo=timezone.utc,
-                            ),
-                        ),
-                    ]
+                _add_pagespeed_scan(
+                    website.master_website_id,
+                    website.website_url,
+                    "desktop",
+                    {
+                        "performance": 60,
+                        "accessibility": 80,
+                        "best-practices": 80,
+                        "seo": 85,
+                    },
+                    datetime(2026, 11, 19, tzinfo=timezone.utc),
+                )
+                _add_pagespeed_scan(
+                    website.master_website_id,
+                    website.website_url,
+                    "mobile",
+                    {
+                        "performance": 40,
+                        "accessibility": 90,
+                        "best-practices": 70,
+                        "seo": 90,
+                    },
+                    datetime(2026, 11, 19, tzinfo=timezone.utc),
                 )
             if domain == "alpha.example":
-                db.add(
-                    WebsiteHypeStatProfile(
-                        website_id=website.id,
-                        status="succeeded",
-                        payload={
+                with TestingMasterSessionLocal() as master_db:
+                    master_db.add(
+                        MasterHypeStatProfile(
+                            master_website_id=website.master_website_id,
+                            status="succeeded",
+                            raw_payload={
                             "entry": {
                                 "data": {
                                     "traffic": {
@@ -861,9 +925,10 @@ def test_website_registry_page_filters_and_paginates_on_the_backend(client):
                                     },
                                 }
                             }
-                        },
+                            },
+                        )
                     )
-                )
+                    master_db.commit()
         db.add(
             Website(
                 website_url="https://unindexed.example/",
@@ -1027,6 +1092,7 @@ def test_website_registry_page_filters_and_paginates_on_the_backend(client):
         "unindexed.example",
     }
 
+
     filter_cases = [
         ({"status": "qualified"}, 1),
         ({"category": "saas"}, 2),
@@ -1108,6 +1174,88 @@ def test_website_registry_page_filters_and_paginates_on_the_backend(client):
     assert facets.json()["hypestat_countries"] == ["India"]
     assert facets.json()["backlink_countries"] == ["US"]
     assert facets.json()["audience_countries"] == ["India"]
+
+
+def test_default_registry_page_paginates_before_master_analytics(
+    client,
+    monkeypatch,
+):
+    with TestingSessionLocal() as db:
+        for index in range(30):
+            db.add(
+                Website(
+                    website_url=f"https://registry-page-{index}.example/",
+                    domain=f"registry-page-{index}.example",
+                    created_at=(
+                        datetime(2026, 1, 1, tzinfo=timezone.utc)
+                        + timedelta(seconds=index)
+                    ),
+                )
+            )
+        db.commit()
+
+    filter_analytics_lookups = []
+    page_analytics_lookups = []
+    monkeypatch.setattr(
+        website_registry_query,
+        "get_master_analytics_by_ids",
+        lambda ids: filter_analytics_lookups.append(list(ids)) or {},
+    )
+    monkeypatch.setattr(
+        websites_api,
+        "get_master_registry_analytics_by_ids",
+        lambda ids: page_analytics_lookups.extend(ids) or {},
+    )
+
+    response = client.get("/api/v1/websites/registry-page")
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result["total_count"] == 30
+    assert result["website_count"] == 30
+    assert len(result["items"]) == 25
+    assert [item["domain"] for item in result["items"]] == [
+        f"registry-page-{index}.example"
+        for index in reversed(range(5, 30))
+    ]
+    assert filter_analytics_lookups == []
+    assert len(page_analytics_lookups) == 25
+
+
+def test_registry_page_can_skip_counts_and_use_has_more(client):
+    created_at = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    with TestingSessionLocal() as db:
+        for index, domain in enumerate(("first.example", "second.example")):
+            db.add(
+                Website(
+                    website_url=f"https://{domain}/",
+                    domain=domain,
+                    created_at=created_at + timedelta(seconds=index),
+                )
+            )
+        db.commit()
+
+    first_page = client.get(
+        "/api/v1/websites/registry-page",
+        params={"limit": 1, "offset": 0, "include_counts": "false"},
+    )
+    second_page = client.get(
+        "/api/v1/websites/registry-page",
+        params={"limit": 1, "offset": 1, "include_counts": "false"},
+    )
+
+    assert first_page.status_code == 200
+    assert first_page.json()["total_count"] is None
+    assert first_page.json()["has_more"] is True
+    assert [item["domain"] for item in first_page.json()["items"]] == [
+        "second.example"
+    ]
+    assert second_page.status_code == 200
+    assert second_page.json()["total_count"] is None
+    assert second_page.json()["has_more"] is False
+    assert [item["domain"] for item in second_page.json()["items"]] == [
+        "first.example"
+    ]
 
 
 def test_website_registry_hides_excluded_domains_without_deleting_them(client):
@@ -1361,23 +1509,25 @@ def test_website_detail_includes_only_pagespeed_scores(client):
         db.add(website)
         db.add(other_website)
         db.flush()
-        scan = PageSpeedScan(
-            website_id=website.id,
-            website_url=website.website_url,
-            strategy="mobile",
-            category_scores={
-                "performance": 87,
-                "accessibility": 96,
-                "best-practices": 100,
-                "seo": 91,
-            },
-            scanned_at=datetime(2026, 1, 4, tzinfo=timezone.utc),
-        )
-        db.add(scan)
+        scan_id = uuid4()
+        with TestingMasterSessionLocal() as master_db:
+            master_db.add(
+                MasterPageSpeedScan(
+                    id=scan_id,
+                    master_website_id=website.master_website_id,
+                    website_url=website.website_url,
+                    strategy="mobile",
+                    performance=87,
+                    accessibility=96,
+                    best_practices=100,
+                    seo=91,
+                    scanned_at=datetime(2026, 1, 4, tzinfo=timezone.utc),
+                )
+            )
+            master_db.commit()
         db.commit()
         website_id = website.id
         other_website_id = other_website.id
-        scan_id = scan.id
 
     response = client.get(f"/api/v1/websites/{website_id}")
 

@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import Table, delete, func, select
+from sqlalchemy import Table, delete, select
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
@@ -49,21 +49,48 @@ def find_excluded_domain(
     db: Session,
     url_or_domain: str,
 ) -> ExcludedDomain | None:
-    hostname = normalize_domain(url_or_domain)
-    if hostname is None:
-        return None
-
-    labels = hostname.split(".")
-    candidate_domains = [
-        ".".join(labels[index:])
-        for index in range(len(labels) - 1)
-    ]
-    return db.scalar(
-        select(ExcludedDomain)
-        .where(ExcludedDomain.domain.in_(candidate_domains))
-        .order_by(func.length(ExcludedDomain.domain).desc())
-        .limit(1)
+    return find_excluded_domains(db, [url_or_domain]).get(
+        normalize_domain(url_or_domain) or "",
     )
+
+
+def find_excluded_domains(
+    db: Session,
+    urls_or_domains: list[str],
+) -> dict[str, ExcludedDomain]:
+    candidates_by_hostname: dict[str, list[str]] = {}
+    all_candidates: set[str] = set()
+    for url_or_domain in urls_or_domains:
+        hostname = normalize_domain(url_or_domain)
+        if hostname is None or hostname in candidates_by_hostname:
+            continue
+        labels = hostname.split(".")
+        candidates = [
+            ".".join(labels[index:])
+            for index in range(len(labels) - 1)
+        ]
+        candidates_by_hostname[hostname] = candidates
+        all_candidates.update(candidates)
+
+    if not all_candidates:
+        return {}
+
+    exclusions_by_domain = {
+        exclusion.domain: exclusion
+        for exclusion in db.scalars(
+            select(ExcludedDomain).where(
+                ExcludedDomain.domain.in_(all_candidates),
+            )
+        ).all()
+    }
+    matches: dict[str, ExcludedDomain] = {}
+    for hostname, candidates in candidates_by_hostname.items():
+        for candidate in sorted(candidates, key=len, reverse=True):
+            exclusion = exclusions_by_domain.get(candidate)
+            if exclusion is not None:
+                matches[hostname] = exclusion
+                break
+    return matches
 
 
 def seed_system_excluded_domains(

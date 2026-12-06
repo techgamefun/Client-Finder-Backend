@@ -21,7 +21,8 @@ websites to the Website registry for review:
    timestamps remain available for suggestions and attribution.
 
 Website enrichment is also available as a separate workflow.
-`POST /api/v1/crawler/crawl` accepts a public website URL and queues a job.
+`POST /api/v1/websites/add-website` accepts a public website URL and queues a
+job.
 Poll `GET /api/v1/crawler/jobs/{job_id}` or list recent jobs with
 `GET /api/v1/crawler/jobs`. Job responses include queue, start, and completion
 timestamps and a failure reason when applicable; successful responses include
@@ -30,9 +31,10 @@ the saved crawl result. Retry a failed job with
 retried. The worker fetches the
 homepage and up to five relevant same-site About, Blog, Services, Contact, or
 mission/goal pages, then stores the versioned crawl document in a private
-Backblaze B2 bucket. PostgreSQL stores the crawl identity and B2 object pointer;
-website registry fields and normalized contacts remain relational records. It renders
-JavaScript pages with headless Chromium and does not check `robots.txt`. Each
+Backblaze B2 bucket. The master PostgreSQL database stores the crawl identity
+and B2 object pointer; website registry fields and normalized contacts remain
+relational records. It renders JavaScript pages with headless Chromium and does
+not check `robots.txt`. Each
 attempted page's HTTP status and error detail are also stored in the crawl's
 per-page classification data, including failed pages without classification
 signals. Fatal homepage failures are saved on the crawl job with the upstream
@@ -78,10 +80,11 @@ without overwriting their existing contact details. Company profiles use the
 Contacts section as the single place to manage email and phone values; raw crawl
 extractions remain visible on website profiles.
 The crawl result itself is stored as a versioned, gzip-compressed JSON object in
-a private Backblaze B2 bucket. PostgreSQL stores the crawl identity and object
-pointer, while website registry fields and normalized contacts remain relational
-records. The API, crawler worker, standalone classification-worker project,
-background worker, and email worker must all have the same `B2_S3_ENDPOINT`,
+a private Backblaze B2 bucket. The master PostgreSQL database stores the crawl
+identity and object pointer, while website registry fields and normalized
+contacts remain relational records. The API, crawler worker, standalone
+classification-worker project, background worker, and email worker must all
+have the same `B2_S3_ENDPOINT`,
 `B2_KEY_ID`, `B2_APP_KEY`, `B2_REGION`, and `B2_BUCKET_NAME` settings.
 The Websites page also displays the top keywords extracted from each domain's
 own saved crawl page titles and descriptions. Successful crawl jobs queue
@@ -89,8 +92,9 @@ keyword analysis automatically; results are persisted per website and reused
 until that website is re-crawled. `GET /api/v1/websites/corpus-words` returns
 saved results and queues any stale or missing analyses without waiting for the
 crawler service. The Jobs page's **Keywords** tab shows status and errors and
-allows failed analyses to be retried. The Go background worker calculates and stores the keywords locally in
-`website_corpus_analyses`; keyword analysis no longer calls the crawler.
+allows failed analyses to be retried. The Go background worker calculates
+keywords and stores them in the master database's `master_corpus_analyses` and
+`master_corpus_words` tables; keyword analysis no longer calls the crawler.
 Single and bulk website reclassification are also queued durably. The separate
 Go `classification-worker` project reads saved crawl data from B2 and updates
 the website classification fields; monitor or retry these jobs in the Jobs
@@ -98,8 +102,9 @@ page's **Classification** tab. The `website-crawler-worker` processes queued
 crawls in-process.
 When **Save websites** is used, the Agent also requests full HypeStat profiles
 directly from the HypeStat API.
-The response is stored unchanged in `website_hypestat_profiles` and displayed
-on the website detail page. Successful profiles are reused on later saves;
+The provider response is retained in `master_hypestat_profiles.raw_payload`,
+with summary fields stored alongside it, and displayed on the website detail
+page. Successful profiles are reused on later saves;
 queued or failed lookups can be retried by saving the website again or using
 the **Refetch HypeStat** action on the website detail page. HypeStat limits
 requests to 60 per minute and 1,000 per day, with up to 50 new or updated
@@ -109,8 +114,9 @@ The settings page retrieves Ahrefs' API-key and workspace unit usage and reset
 date. Website profiles fetch Ahrefs Domain Rating, organic-search metrics, and
 backlink/referring-domain counts only when requested. Domain Rating uses Ahrefs'
 free endpoint and displays its returned license link; the two Site Explorer
-reports are paid (at least 50 units each) and their results are cached per user
-and website for 24 hours.
+reports are paid (at least 50 units each) and their results are cached per
+domain in the master database. Per-account Ahrefs usage attribution remains
+tenant-scoped.
 
 On a company profile, select **Crawl and enrich** on an existing Research
 source card to crawl its saved URL and find company website/domain details and
@@ -127,12 +133,22 @@ over the WebSocket endpoint `/api/v1/queue/events`. PostgreSQL publishes an
 event after a job is created or updated, including when a separate worker
 process changes it. The frontend reconnects and refreshes affected job data
 when it receives an event; it does not continuously poll those job statuses.
-The Indexing tab can queue up to 100 websites from a CSV with a `website_url` or
-`url` column; the CSV is parsed in the browser and all valid URLs are submitted
-in one batch request. Jobs are committed together and dispatched through one
-Redis request. The Crawler and PageSpeed tabs can also retry all recent failed
-jobs in one batch request; eligible jobs are updated together and dispatched
-once.
+The Add Websites dialog accepts up to 10,000 URLs per submission. Submissions
+over 100 URLs are stored as durable imports and processed in 100-URL chunks in
+the background; the dialog reports progress and queued/excluded counts. CSV
+imports in the Indexing tab remain limited to 100 websites per batch. The
+dialog uses `POST /api/v1/websites/add-website` for one URL,
+`POST /api/v1/websites/add-websites` for 2–100 URLs, and
+`POST /api/v1/websites/add-websites/imports` for larger imports; import progress
+is available at `GET /api/v1/websites/add-websites/imports/{import_id}`. These
+registry-focused routes retain the existing registration and crawl-queue
+behavior. They also queue HypeStat profile jobs when automatic HypeStat fetching
+is enabled and the current user has configured an API key, and queue Ahrefs
+domain-rating jobs when the current user has configured an Ahrefs API key and
+the website has no saved rating. The Crawler and PageSpeed tabs can also retry
+all recent failed jobs in one batch request; eligible jobs are updated together
+and dispatched once. API responses include `Server-Timing` entries for primary
+and master database SQL plus Redis dispatch, to help identify request bottlenecks.
 
 The **Excluded domains** page manages organization-scoped domain exclusions.
 `GET /api/v1/excluded-domains` supports `search` and `reason`
@@ -168,8 +184,9 @@ the requested result limit across those queries. Tavily credits apply to each
 query. The search endpoints accept up to five comma- or newline-separated
 keywords, search them concurrently, deduplicate results by website domain, and
 share the result limit across the search terms. AI Search adds up to two
-related queries when the limit leaves room. Apply pending database changes with
-`.\.venv\Scripts\python.exe -m alembic upgrade head` from the `Agent` directory.
+related queries when the limit leaves room. Apply pending database changes
+using the staged sequence below; do not upgrade a tenant database to head
+before the master-data backfill.
 
 ## Requirements
 
@@ -181,6 +198,43 @@ related queries when the limit leaves room. Apply pending database changes with
 
 The dependency file is named `requirements.txt` and includes Alembic for schema
 migrations.
+
+The shared website catalog uses a separate PostgreSQL database configured by
+`MASTER_WEBSITES_DB_URL`. The tenant cutover preserves tenant website
+assignments, CRM/workflow fields, provider credentials, job queues, and
+account-specific Ahrefs usage; crawl results, PageSpeed scans, HypeStat
+profiles, Ahrefs snapshots, and corpus analyses move to the master database.
+Tenant Website rows retain the crawl UUID as a pointer, but the result tables
+are removed after the backfill.
+
+Before cutover, take verified, restorable backups of both databases and
+confirm provider terms permit sharing cached results across organizations.
+For a manual deployment, stop all workers first, then apply the master schema
+with `python -m alembic -c master_alembic.ini upgrade head`. Upgrade the tenant
+database only through `d9e2f6a1c4b8`, run
+`python -m app.scripts.backfill_master_website_links`, and confirm it reports a
+successful backfill before applying `python -m alembic upgrade head`. The final
+tenant migration refuses to drop the crawl table while any crawl object is
+missing or not at schema version 3. Start the updated Agent and workers only
+after the migration succeeds. Non-SQLite Agent startup performs this sequence
+automatically; stop workers before starting the new Agent version. Confirm
+`DATABASE_URL` and `MASTER_WEBSITES_DB_URL` point to the intended databases.
+If any crawl documents are not yet at schema version 3, run the crawler
+worker's `--backfill-crawl-pages` maintenance command before the master-link
+backfill and tenant head migration.
+
+Each organization keeps its own website assignment and CRM/workflow fields.
+The master database holds one canonical record per domain and shared website
+analytics, stored in typed relational tables; only the variable HypeStat
+provider response remains JSON. Set `MASTER_WEBSITES_DB_URL` on the Agent,
+`website-crawler-worker`, `background-worker`, and `classification-worker`;
+these workers require it to start. Website services stay tenant-scoped because
+their direction and pricing can differ between organizations. For the
+scheduled `background-worker` GitHub Actions workflow, add a repository secret
+named `MASTER_WEBSITES_DB_URL`. Contacts, outreach, status, and other
+organization-specific fields remain tenant-scoped. Cross-database writes are
+not atomic; workers write master results independently of tenant job-state
+updates, so failed jobs remain retryable and the master writes are idempotent.
 
 ## Local setup
 
@@ -197,7 +251,8 @@ python -m playwright install chromium
 If PowerShell prevents activation due to its execution policy, use the virtual
 environment interpreter directly as `.\.venv\Scripts\python.exe`.
 
-Create a `.env` file in the repository root (do not commit it):
+Copy `.env.example` to `.env` in the repository root, then replace the
+placeholder values with your configuration. Do not commit `.env`:
 
 ```dotenv
 DATABASE_URL=postgresql://USER:PASSWORD@HOST:5432/DATABASE
@@ -205,6 +260,7 @@ ACCESS_TOKEN_SECRET=generate-a-unique-64-character-hex-secret
 ACCESS_TOKEN_EXPIRY=15m
 REFRESH_TOKEN_SECRET=generate-a-different-64-character-hex-secret
 REFRESH_TOKEN_EXPIRY=168h
+PLATFORM_ADMIN_EMAILS=admin@example.com
 UPSTASH_REDIS_REST_URL=https://your-upstash-database.upstash.io
 UPSTASH_REDIS_REST_TOKEN=your-upstash-rest-token
 ENVIRONMENT=development
@@ -228,6 +284,13 @@ VAPID_PUBLIC_KEY=your-vapid-public-key
 VAPID_PRIVATE_KEY=your-vapid-private-key
 VAPID_SUBJECT=mailto:admin@example.com
 ```
+
+`PLATFORM_ADMIN_EMAILS` is a comma-separated allowlist for platform
+administrators. The first account created through `/auth/bootstrap` is also
+granted platform-admin access. To grant access to existing accounts, add their
+email addresses to the allowlist and restart the API. Apply the tenant
+migration with `python -m alembic upgrade head` before deploying this version;
+the PostgreSQL application startup also applies pending migrations.
 
 `DATABASE_URL` is required when the application starts. The access and refresh
 token secrets must be distinct, random hexadecimal values containing at least
@@ -567,7 +630,7 @@ workers.
 
 ### Crawl and enrich a website
 
-`POST /api/v1/crawler/crawl`
+`POST /api/v1/websites/add-website`
 
 ```json
 {

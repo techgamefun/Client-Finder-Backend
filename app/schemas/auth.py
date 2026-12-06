@@ -161,6 +161,7 @@ class AuthUserResponse(BaseModel):
     first_name: str | None
     last_name: str | None
     role: Role
+    is_platform_admin: bool = False
     is_active: bool
     created_at: datetime
     profile_photo_url: str | None

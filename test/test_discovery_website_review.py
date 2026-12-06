@@ -4,13 +4,13 @@ import pytest
 from pydantic import ValidationError
 from sqlalchemy import func, select
 
-from conftest import TestingSessionLocal
+from conftest import TestingMasterSessionLocal, TestingSessionLocal
 from app.models import (
     SearchKeyword,
     Website,
     WebsiteCrawlJob,
-    WebsiteHypeStatProfile,
 )
+from app.master_models import MasterHypeStatProfile
 from app.schemas.discovery import DiscoveryWebsiteSaveRequest
 from app.services import crawl_jobs
 from app.services.hypestat import HypeStatFetchResult
@@ -277,26 +277,26 @@ def test_saving_websites_persists_hypestat_profiles_without_losing_websites(
 
     with TestingSessionLocal() as db:
         websites = db.scalars(select(Website).order_by(Website.domain)).all()
+        successful_website = next(
+            website for website in websites if website.domain == "known.example"
+        )
+        successful_website_id = successful_website.id
+    with TestingMasterSessionLocal() as db:
         profiles = db.scalars(
-            select(WebsiteHypeStatProfile).order_by(
-                WebsiteHypeStatProfile.website_id
+            select(MasterHypeStatProfile).order_by(
+                MasterHypeStatProfile.master_website_id
             )
         ).all()
-        successful_website_id = next(
-            website.id
-            for website in websites
-            if website.domain == "known.example"
-        )
 
     assert len(profiles) == 2
     successful = next(
         profile
         for profile in profiles
-        if profile.payload is not None
+        if profile.raw_payload is not None
     )
     failed = next(profile for profile in profiles if profile.error is not None)
     assert successful.status == "succeeded"
-    assert successful.payload["entry"]["data"]["traffic"]["visits_daily"] == 1234
+    assert successful.raw_payload["entry"]["data"]["traffic"]["visits_daily"] == 1234
     assert successful.fetched_at is not None
     assert failed.status == "failed"
     assert failed.error == "HypeStat returned HTTP 429: Daily limit reached."
@@ -344,7 +344,12 @@ def test_saving_websites_can_skip_automatic_hypestat_lookups(
     with TestingSessionLocal() as db:
         website = db.scalar(select(Website))
         assert website is not None
-        assert db.get(WebsiteHypeStatProfile, website.id) is None
+        master_website_id = website.master_website_id
+    with TestingMasterSessionLocal() as db:
+        assert db.get(
+            MasterHypeStatProfile,
+            master_website_id,
+        ) is None
 
 
 def test_website_status_stays_new_when_classification_is_updated(
@@ -401,7 +406,7 @@ def test_batch_crawl_endpoint_creates_jobs_and_dispatches_once(
 
     monkeypatch.setattr(crawl_jobs, "enqueue_crawl_jobs", capture_enqueue)
     response = client.post(
-        "/api/v1/crawler/crawl/batch",
+        "/api/v1/websites/add-websites",
         json={
             "website_urls": [
                 "https://example.com/about",
@@ -427,7 +432,7 @@ def test_batch_crawl_endpoint_creates_jobs_and_dispatches_once(
 
 def test_batch_crawl_endpoint_rejects_more_than_100_urls(client):
     response = client.post(
-        "/api/v1/crawler/crawl/batch",
+        "/api/v1/websites/add-websites",
         json={
             "website_urls": [
                 f"https://site{index}.example/" for index in range(101)
@@ -450,7 +455,7 @@ def test_batch_crawl_redis_failure_keeps_jobs_for_recovery(
 
     monkeypatch.setattr(crawl_jobs, "enqueue_crawl_jobs", fail_enqueue)
     response = client.post(
-        "/api/v1/crawler/crawl/batch",
+        "/api/v1/websites/add-websites",
         json={"website_urls": ["https://example.com/"]},
     )
 

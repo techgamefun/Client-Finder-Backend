@@ -102,7 +102,28 @@ async def authenticate_request(request: Request, call_next):
         else:
             if context is not None:
                 tenant_token = set_tenant_context(context)
-            response = await call_next(request)
+            path_parts = path.strip("/").split("/")
+            is_job_visibility_path = any(
+                "job" in part.casefold()
+                for part in path_parts
+            )
+            if (
+                is_api_request
+                and is_job_visibility_path
+                and context is not None
+                and not context.is_platform_admin
+            ):
+                response = JSONResponse(
+                    status_code=403,
+                    content={
+                        "detail": (
+                            "Platform administrator privileges are required "
+                            "to view or manage jobs."
+                        ),
+                    },
+                )
+            else:
+                response = await call_next(request)
         return _add_server_timing(
             response,
             metrics,
@@ -153,6 +174,10 @@ def _add_server_timing(
         f"db-checkout;dur={metrics['db_checkout_duration_ms']:.1f}, "
         f"db;dur={metrics['sql_duration_ms']:.1f};"
         f"desc=\"{metrics['sql_count']} queries\", "
+        f"master-db;dur={metrics['master_sql_duration_ms']:.1f};"
+        f"desc=\"{metrics['master_sql_count']} queries\", "
+        f"redis;dur={metrics['redis_duration_ms']:.1f};"
+        f"desc=\"{metrics['redis_request_count']} requests\", "
         f"app;dur={app_duration_ms:.1f}, "
         f"total;dur={total_duration_ms:.1f}"
     )

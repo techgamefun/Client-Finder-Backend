@@ -15,6 +15,8 @@ from app.services.redis_queue import (
     RedisQueueError,
     enqueue_ahrefs_domain_rating_jobs as push_ahrefs_domain_rating_jobs,
 )
+from app.services.master_websites import get_master_ahrefs_rated_ids
+from app.tenant_context import get_tenant_context
 
 
 logger = logging.getLogger(__name__)
@@ -61,6 +63,69 @@ async def enqueue_website_ahrefs_domain_rating_jobs(
             "Could not dispatch Ahrefs Domain Rating jobs; queued jobs "
             "remain available for recovery."
         )
+
+
+def create_website_ahrefs_domain_rating_jobs_for_websites(
+    website_ids: list[UUID],
+    db: Session,
+) -> list[UUID]:
+    unique_website_ids = list(dict.fromkeys(website_ids))
+    if not unique_website_ids or not get_user_provider_api_key(
+        db,
+        "ahrefs",
+    ):
+        return []
+
+    context = get_tenant_context() or db.info.get("tenant_context")
+    user_id = context.user_id if context is not None else None
+    if user_id is None:
+        return []
+
+    websites = db.scalars(
+        select(Website).where(Website.id.in_(unique_website_ids))
+    ).all()
+    websites_by_id = {website.id: website for website in websites}
+    master_website_ids = [
+        website.master_website_id
+        for website in websites
+        if website.master_website_id is not None
+    ]
+    rated_master_website_ids = get_master_ahrefs_rated_ids(
+        master_website_ids,
+    )
+    active_website_ids = set(
+        db.scalars(
+            select(WebsiteAhrefsDomainRatingJob.website_id).where(
+                WebsiteAhrefsDomainRatingJob.website_id.in_(
+                    unique_website_ids,
+                ),
+                WebsiteAhrefsDomainRatingJob.status.in_(("queued", "running")),
+            )
+        ).all()
+    )
+    now = datetime.now(timezone.utc)
+    jobs = []
+    for website_id in unique_website_ids:
+        website = websites_by_id.get(website_id)
+        if (
+            website is None
+            or website.id in active_website_ids
+            or website.ahrefs_domain_rating is not None
+        ):
+            continue
+        if website.master_website_id in rated_master_website_ids:
+            continue
+        jobs.append(
+            WebsiteAhrefsDomainRatingJob(
+                website_id=website.id,
+                source_crawled_at=now,
+                created_by_user_id=user_id,
+            )
+        )
+
+    db.add_all(jobs)
+    db.flush()
+    return [job.id for job in jobs]
 
 
 async def queue_missing_website_ahrefs_domain_ratings(

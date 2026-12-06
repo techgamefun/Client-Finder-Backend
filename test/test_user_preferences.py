@@ -126,6 +126,40 @@ def test_user_preferences_validate_values_and_require_authentication(client):
         json={"theme": "blue"},
     )
     assert invalid.status_code == 422
+    all_website_columns = [
+        "outreach_from",
+        "keywords",
+        "website_type",
+        "site_topic",
+        "service",
+        "service_price",
+        "language",
+        "crawled_at",
+        "hypestat_monthly_visits",
+        "hypestat_referring_domains",
+        "hypestat_global_rank",
+        "hypestat_country",
+        "hypestat_backlink_countries",
+        "hypestat_audience_countries",
+        "ahrefs_domain_rating",
+        "pagespeed_desktop_performance",
+        "pagespeed_desktop_accessibility",
+        "pagespeed_desktop_best_practices",
+        "pagespeed_desktop_seo",
+        "pagespeed_mobile_performance",
+        "pagespeed_mobile_accessibility",
+        "pagespeed_mobile_best_practices",
+        "pagespeed_mobile_seo",
+    ]
+    valid_website_columns = client.patch(
+        "/api/v1/preferences",
+        json={"websites": {"visible_columns": all_website_columns}},
+    )
+    assert valid_website_columns.status_code == 200
+    assert (
+        valid_website_columns.json()["websites"]["visible_columns"]
+        == all_website_columns
+    )
     invalid_country = client.patch(
         "/api/v1/preferences",
         json={"search": {"tavily": {"country": "Canada"}}},

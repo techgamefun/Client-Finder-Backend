@@ -1,4 +1,5 @@
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
@@ -6,10 +7,13 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
-from app.database import SessionLocal, database_url
+from app.database import SessionLocal, database_url, engine
 from app.http_clients import HTTPClientPool, install_http_client_pool, reset_http_client_pool
 from app.auth_middleware import authenticate_request
 from app.services.auth import validate_auth_configuration
+from app.services.website_crawl_imports import (
+    run_website_crawl_import_worker,
+)
 
 from app.api.auth import router as auth_router
 from app.api.media import router as media_router
@@ -20,6 +24,7 @@ from app.api.email_campaigns import router as email_campaigns_router
 from app.api.email_suppression import router as email_suppression_router
 from app.api.email_templates import router as email_templates_router
 from app.api.pagespeed import router as pagespeed_router
+from app.api.platform_admin import router as platform_admin_router
 from app.api.push_notifications import router as push_notifications_router
 from app.api.user_preferences import router as user_preferences_router
 from app.api.queue_events import router as queue_events_router
@@ -27,17 +32,51 @@ from app.api.overview import router as overview_router
 from app.api.settings import router as settings_router
 from app.api.google_oauth import router as google_oauth_router
 from app.api.websites import router as websites_router
-from app.api.website_crawler import router as website_crawler_router
+from app.api.website_crawler import (
+    router as website_crawler_router,
+    website_add_router,
+)
 
 try:
     from alembic import command
     from alembic.config import Config
+    from alembic.runtime.migration import MigrationContext
+    from alembic.script import ScriptDirectory
 except ModuleNotFoundError:  # pragma: no cover - installed via requirements.txt
     command = None
     Config = None
+    MigrationContext = None
+    ScriptDirectory = None
 
 
 logger = logging.getLogger(__name__)
+PRE_CUTOVER_TENANT_REVISION = "d9e2f6a1c4b8"
+TENANT_ANALYTICS_CUTOVER_REVISION = "f7e2a6c4b8d1"
+
+
+def _revision_is_at_or_after(
+    script: ScriptDirectory,
+    current_revision: str | None,
+    target_revision: str,
+) -> bool:
+    pending = [current_revision] if current_revision is not None else []
+    seen: set[str] = set()
+    while pending:
+        revision_id = pending.pop()
+        if revision_id == target_revision:
+            return True
+        if revision_id in seen:
+            continue
+        seen.add(revision_id)
+        revision = script.get_revision(revision_id)
+        if revision is None:
+            continue
+        parents = revision.down_revision
+        if isinstance(parents, tuple):
+            pending.extend(parents)
+        elif parents is not None:
+            pending.append(parents)
+    return False
 
 
 def should_auto_migrate() -> bool:
@@ -47,18 +86,68 @@ def should_auto_migrate() -> bool:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     validate_auth_configuration()
-    if should_auto_migrate() and command is not None and Config is not None:
+    if should_auto_migrate() and not settings.master_websites_db_url:
+        raise RuntimeError(
+            "MASTER_WEBSITES_DB_URL must be configured for production."
+        )
+    if (
+        should_auto_migrate()
+        and command is not None
+        and Config is not None
+        and MigrationContext is not None
+        and ScriptDirectory is not None
+    ):
+        master_alembic_cfg = Config("master_alembic.ini")
+        logger.info("Starting master website database migrations.")
+        command.upgrade(master_alembic_cfg, "head")
+        logger.info("Master website database migrations completed.")
         alembic_cfg = Config("alembic.ini")
-        logger.info("Starting database migrations.")
+        script = ScriptDirectory.from_config(alembic_cfg)
+        with engine.connect() as connection:
+            current_revision = MigrationContext.configure(
+                connection,
+            ).get_current_revision()
+        if not _revision_is_at_or_after(
+            script,
+            current_revision,
+            TENANT_ANALYTICS_CUTOVER_REVISION,
+        ):
+            logger.info(
+                "Applying tenant migrations through %s before the analytics "
+                "backfill.",
+                PRE_CUTOVER_TENANT_REVISION,
+            )
+            command.upgrade(alembic_cfg, PRE_CUTOVER_TENANT_REVISION)
+            from app.scripts.backfill_master_website_links import (
+                backfill_master_website_links,
+            )
+
+            linked_count = backfill_master_website_links()
+            logger.info(
+                "Copied shared website analytics for %s tenant websites.",
+                linked_count,
+            )
+        logger.info("Starting tenant database migrations.")
         command.upgrade(alembic_cfg, "head")
-        logger.info("Database migrations completed.")
+        logger.info("Tenant database migrations completed.")
 
     http_client_pool = HTTPClientPool()
     app.state.http_client_pool = http_client_pool
     pool_token = install_http_client_pool(http_client_pool)
+    website_import_worker = None
+    if settings.environment != "test":
+        website_import_worker = asyncio.create_task(
+            run_website_crawl_import_worker(app.state.session_factory),
+        )
     try:
         yield
     finally:
+        if website_import_worker is not None:
+            website_import_worker.cancel()
+            try:
+                await website_import_worker
+            except asyncio.CancelledError:
+                pass
         reset_http_client_pool(pool_token)
         await http_client_pool.aclose()
 
@@ -138,6 +227,11 @@ app.include_router(
 )
 
 app.include_router(
+    website_add_router,
+    prefix="/api/v1",
+)
+
+app.include_router(
     websites_router,
     prefix="/api/v1",
 )
@@ -159,6 +253,11 @@ app.include_router(
 
 app.include_router(
     overview_router,
+    prefix="/api/v1",
+)
+
+app.include_router(
+    platform_admin_router,
     prefix="/api/v1",
 )
 

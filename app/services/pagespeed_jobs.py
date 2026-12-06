@@ -8,7 +8,6 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from app.models import (
-    PageSpeedScan,
     PageSpeedScanJob,
     UserProviderCredential,
     Website,
@@ -28,6 +27,7 @@ from app.services.redis_queue import (
     RedisQueueError,
     enqueue_pagespeed_jobs as push_pagespeed_jobs,
 )
+from app.services.master_websites import get_master_analytics_by_ids
 
 
 logger = logging.getLogger(__name__)
@@ -94,15 +94,29 @@ def _queue_missing_website_pagespeed_scans(
         )
 
     website_ids = [website.id for website in websites]
-    saved_scans = db.execute(
-        select(PageSpeedScan.website_id, PageSpeedScan.strategy).where(
-            PageSpeedScan.website_id.in_(website_ids)
-        )
-    ).all()
     completed_strategies: dict[UUID, set[str]] = {}
-    for website_id, strategy in saved_scans:
-        if website_id is not None:
-            completed_strategies.setdefault(website_id, set()).add(strategy)
+    master_data = get_master_analytics_by_ids(
+        website.master_website_id
+        for website in websites
+        if website.master_website_id is not None
+    )
+    for website in websites:
+        if website.master_website_id is None:
+            continue
+        scans = master_data.get(
+            website.master_website_id,
+            {},
+        ).get("pagespeed_scans")
+        if not isinstance(scans, dict):
+            continue
+        for scan in scans.values():
+            if isinstance(scan, dict) and scan.get("strategy") in (
+                "desktop",
+                "mobile",
+            ):
+                completed_strategies.setdefault(website.id, set()).add(
+                    scan["strategy"],
+                )
 
     active_jobs = db.execute(
         select(PageSpeedScanJob.website_id, PageSpeedScanJob.strategy).where(

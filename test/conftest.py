@@ -1,24 +1,30 @@
 
 import sys
+from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from uuid import UUID
+from uuid import uuid4
 
 import pytest
 
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event, inspect, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.database import Base
 from app.database import SessionLocal
+from app.master_models import MasterBase
+from app.master_models import MasterWebsite, MasterWebsiteCrawl
 from app.api.deps import get_db
 from app.main import app
 from app import models  # Ensure models are registered
 from app.config import settings
+from app.services import master_websites
 from app.services import crawl_storage
+from app.services.normalization import normalize_domain
 from app.tenant_context import TenantContext
 
 
@@ -33,24 +39,139 @@ test_engine = create_engine(
     connect_args={"check_same_thread": False},
     poolclass=StaticPool,
 )
+master_test_engine = create_engine(
+    TEST_DATABASE_URL,
+    connect_args={"check_same_thread": False},
+    poolclass=StaticPool,
+)
 
 TestingSessionLocal = sessionmaker(
     bind=test_engine,
     autoflush=False,
     expire_on_commit=False,
 )
+TestingMasterSessionLocal = sessionmaker(
+    bind=master_test_engine,
+    autoflush=False,
+    expire_on_commit=False,
+)
+
+
+def WebsiteCrawl(
+    *,
+    website_url: str,
+    source: str = "crawler",
+    crawled_at: datetime | None = None,
+    **_legacy_fields,
+):
+    domain = normalize_domain(website_url)
+    if domain is None:
+        raise ValueError(f"Unable to normalize website URL: {website_url}")
+    with TestingMasterSessionLocal() as master_db:
+        master_website = master_db.scalar(
+            select(MasterWebsite).where(MasterWebsite.domain == domain)
+        )
+        if master_website is None:
+            master_website = MasterWebsite(
+                id=uuid4(),
+                domain=domain,
+                website_url=website_url,
+            )
+            master_db.add(master_website)
+            master_db.commit()
+    return MasterWebsiteCrawl(
+        id=uuid4(),
+        master_website_id=master_website.id,
+        website_url=website_url,
+        source=source,
+        crawled_at=crawled_at or datetime.now(timezone.utc),
+    )
+
+
+@event.listens_for(TestingSessionLocal.class_, "before_flush")
+def _link_test_websites_and_crawls(session, _flush_context, _instances):
+    new_items = list(session.new)
+    with TestingMasterSessionLocal() as master_db:
+        for website in new_items:
+            if not isinstance(website, models.Website) or website.master_website_id:
+                continue
+            domain = normalize_domain(website.domain or website.website_url)
+            if domain is None:
+                raise ValueError(
+                    f"Unable to normalize website URL: {website.website_url}"
+                )
+            master_website = master_db.scalar(
+                select(MasterWebsite).where(MasterWebsite.domain == domain)
+            )
+            if master_website is None:
+                master_website = MasterWebsite(
+                    id=uuid4(),
+                    domain=domain,
+                    website_url=website.website_url,
+                )
+                master_db.add(master_website)
+                master_db.flush()
+            website.master_website_id = master_website.id
+            for field in (
+                "category",
+                "page_type",
+                "language",
+                "favicon_url",
+                "ahrefs_domain_rating",
+                "ahrefs_domain_rating_license_url",
+                "ahrefs_domain_rating_fetched_at",
+            ):
+                value = getattr(website, field, None)
+                if value is not None:
+                    setattr(master_website, field, value)
+            if website.site_topic:
+                master_website.site_topic = website.site_topic
+        master_db.commit()
+
+    master_db = TestingMasterSessionLocal()
+    try:
+        for item in new_items:
+            if not isinstance(item, MasterBase):
+                continue
+            if isinstance(item, MasterWebsite) and item.id is None:
+                item.id = uuid4()
+                item.site_topic = item.site_topic or []
+            values = {
+                attribute.key: getattr(item, attribute.key)
+                for attribute in inspect(item).mapper.column_attrs
+            }
+            master_db.merge(type(item)(**values))
+        master_db.commit()
+    except Exception:
+        master_db.rollback()
+        raise
+    finally:
+        master_db.close()
 
 
 def store_test_crawl_document(db, crawl, **document):
-    crawl_storage.stage_crawl_document(
-        db,
-        crawl,
-        {
-            "schema_version": crawl_storage.CRAWL_DOCUMENT_SCHEMA_VERSION,
-            "website_url": crawl.website_url,
-            **document,
-        },
-    )
+    with TestingMasterSessionLocal() as master_db:
+        master_crawl = master_db.get(MasterWebsiteCrawl, crawl.id)
+        if master_crawl is None:
+            master_crawl = MasterWebsiteCrawl(
+                id=crawl.id,
+                master_website_id=crawl.master_website_id,
+                website_url=crawl.website_url,
+                source=crawl.source,
+                crawled_at=crawl.crawled_at,
+            )
+            master_db.add(master_crawl)
+            master_db.flush()
+        crawl_storage.stage_crawl_document(
+            master_db,
+            master_crawl,
+            {
+                "schema_version": crawl_storage.CRAWL_DOCUMENT_SCHEMA_VERSION,
+                "website_url": crawl.website_url,
+                **document,
+            },
+        )
+        master_db.commit()
 
 
 def create_invited_member(
@@ -82,6 +203,13 @@ def create_invited_member(
 @pytest.fixture
 def client(monkeypatch):
     Base.metadata.create_all(bind=test_engine)
+    MasterBase.metadata.create_all(bind=test_engine)
+    MasterBase.metadata.create_all(bind=master_test_engine)
+    monkeypatch.setattr(
+        master_websites,
+        "get_master_session",
+        lambda: TestingMasterSessionLocal(),
+    )
     monkeypatch.setattr("app.main.should_auto_migrate", lambda: False)
     monkeypatch.setattr(settings, "access_token_secret", "11" * 32)
     monkeypatch.setattr(settings, "refresh_token_secret", "22" * 32)
@@ -167,4 +295,6 @@ def client(monkeypatch):
     crawl_storage._get_s3_client.cache_clear()
     app.state.session_factory = SessionLocal
     TestingSessionLocal.configure(info={})
+    MasterBase.metadata.drop_all(bind=master_test_engine)
+    MasterBase.metadata.drop_all(bind=test_engine)
     Base.metadata.drop_all(bind=test_engine)

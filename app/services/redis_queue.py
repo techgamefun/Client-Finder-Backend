@@ -1,7 +1,10 @@
+from time import perf_counter
+
 import httpx
 
 from app.config import settings
 from app.http_clients import async_http_client
+from app.request_metrics import get_request_metrics
 
 
 QUEUE_KEY = "website-crawl:jobs"
@@ -26,8 +29,9 @@ def validate_redis_configuration() -> tuple[str, str]:
 
 
 async def _execute(*command: str) -> object:
-    url, token = validate_redis_configuration()
+    started_at = perf_counter()
     try:
+        url, token = validate_redis_configuration()
         async with async_http_client(timeout=10.0) as client:
             response = await client.post(
                 url,
@@ -38,6 +42,11 @@ async def _execute(*command: str) -> object:
             payload = response.json()
     except (httpx.HTTPError, ValueError) as exc:
         raise RedisQueueError("The Redis queue request failed.") from exc
+    finally:
+        metrics = get_request_metrics()
+        if metrics is not None:
+            metrics["redis_request_count"] += 1
+            metrics["redis_duration_ms"] += (perf_counter() - started_at) * 1000
 
     if not isinstance(payload, dict):
         raise RedisQueueError("The Redis queue returned an invalid response.")

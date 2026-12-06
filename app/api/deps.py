@@ -42,3 +42,13 @@ def require_admin_context() -> TenantContext:
             detail="Organization administrator privileges are required.",
         )
     return context
+
+
+def require_platform_admin_context() -> TenantContext:
+    context = require_authenticated_context()
+    if not context.is_platform_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Platform administrator privileges are required.",
+        )
+    return context

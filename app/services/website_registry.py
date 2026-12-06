@@ -7,6 +7,10 @@ from sqlalchemy.orm import Session
 
 from app.models import Website
 from app.services.normalization import normalize_domain
+from app.services.master_websites import (
+    get_or_create_master_website,
+    get_or_create_master_websites,
+)
 
 
 CRAWL_CATEGORY_PAGE_TYPES = {
@@ -72,6 +76,21 @@ def upsert_website(
     if domain is None:
         raise ValueError(f"Could not determine a website domain from {website_url!r}.")
     canonical_url = canonical_website_url(website_url)
+    master_analytics = {
+        key: value
+        for key, value in {
+            "category": category,
+            "page_type": page_type_from_crawl_category(category),
+            "language": language.strip()[:35] if language else None,
+            "favicon_url": favicon_url,
+        }.items()
+        if value is not None
+    }
+    master_website_id = get_or_create_master_website(
+        domain,
+        canonical_url,
+        master_analytics,
+    )
     website = db.scalar(
         select(Website)
         .where(Website.domain == domain)
@@ -87,6 +106,7 @@ def upsert_website(
 
     website.website_url = canonical_url
     website.domain = domain
+    website.master_website_id = master_website_id
     if favicon_url and not website.favicon_url:
         website.favicon_url = favicon_url
     if language and not website.language:
@@ -116,6 +136,66 @@ def upsert_website(
 
     db.flush()
     return website
+
+
+def upsert_websites(
+    db: Session,
+    website_urls: list[str],
+    *,
+    discovery_source: str = "manual",
+    discovery_provider: str | None = None,
+) -> list[Website]:
+    websites_to_upsert: list[tuple[str, str]] = []
+    seen_domains: set[str] = set()
+    for website_url in website_urls:
+        domain = normalize_domain(website_url)
+        if domain is None:
+            raise ValueError(
+                f"Could not determine a website domain from {website_url!r}."
+            )
+        if domain in seen_domains:
+            continue
+        seen_domains.add(domain)
+        websites_to_upsert.append((domain, canonical_website_url(website_url)))
+
+    if not websites_to_upsert:
+        return []
+
+    master_ids_by_domain = get_or_create_master_websites(websites_to_upsert)
+    domains = [domain for domain, _ in websites_to_upsert]
+    existing_websites = db.scalars(
+        select(Website).where(Website.domain.in_(domains))
+    ).all()
+    websites_by_domain = {
+        website.domain: website for website in existing_websites
+    }
+
+    result: list[Website] = []
+    for domain, canonical_url in websites_to_upsert:
+        website = websites_by_domain.get(domain)
+        if website is None:
+            website = Website(
+                website_url=canonical_url,
+                domain=domain,
+                discovery_source=discovery_source,
+            )
+            db.add(website)
+            websites_by_domain[domain] = website
+        website.website_url = canonical_url
+        website.domain = domain
+        website.master_website_id = master_ids_by_domain[domain]
+        if website.discovery_source in {
+            "manual",
+            "existing_data",
+            "existing_crawl",
+        }:
+            website.discovery_source = discovery_source
+        if discovery_provider and website.discovery_provider is None:
+            website.discovery_provider = discovery_provider
+        result.append(website)
+
+    db.flush()
+    return result
 
 
 def update_websites_status(

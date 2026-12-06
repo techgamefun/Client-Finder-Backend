@@ -7,10 +7,11 @@ from fastapi import HTTPException, status
 from jinja2 import StrictUndefined, TemplateError, Undefined
 from jinja2.sandbox import SandboxedEnvironment
 from sqlalchemy import select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session
 
-from app.models import Contact, Organization, Website, WebsiteCrawl
+from app.models import Contact, Organization, Website
 from app.services.crawl_storage import load_crawl_document
+from app.services.master_websites import get_master_analytics_by_ids
 from app.services.normalization import normalize_company_name, normalize_domain
 from app.tenant_context import get_tenant_context
 
@@ -203,7 +204,6 @@ def build_website_context(
 
     website = db.scalar(
         select(Website)
-        .options(selectinload(Website.crawl))
         .where(
             Website.id == website_id,
             Website.organization_id == tenant_context.organization_id,
@@ -448,21 +448,32 @@ def _get_website_crawled_text(
     domain = normalize_domain(website.domain or website.website_url)
     if not domain:
         return ""
-    websites = db.scalars(
-        select(Website)
-        .options(selectinload(Website.crawl))
-        .where(
-            Website.organization_id == organization_id,
-            Website.domain == domain,
-        )
-        .order_by(Website.updated_at.desc())
-    ).all()
+    if website.master_website_id is None:
+        return ""
+    analytics_by_id = get_master_analytics_by_ids(
+        [website.master_website_id],
+    )
+    crawl_rows = analytics_by_id.get(
+        website.master_website_id,
+        {},
+    ).get("crawls")
+    if not isinstance(crawl_rows, dict):
+        return ""
     sections: list[str] = []
-    for website in websites:
-        crawl = website.crawl
-        if crawl is None:
+    crawls = sorted(
+        (
+            crawl
+            for crawl in crawl_rows.values()
+            if isinstance(crawl, dict)
+        ),
+        key=lambda crawl: str(crawl.get("crawled_at") or ""),
+        reverse=True,
+    )
+    for crawl in crawls:
+        object_key = crawl.get("object_key")
+        if not isinstance(object_key, str):
             continue
-        document = load_crawl_document(crawl.page_data_object_key)
+        document = load_crawl_document(object_key)
         for label, content in (
             ("Home", document.get("home_content")),
             ("About", document.get("about_content")),

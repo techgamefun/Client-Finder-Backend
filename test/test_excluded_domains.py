@@ -145,7 +145,7 @@ def test_exclusion_normalizes_urls_matches_subdomains_and_can_be_removed(
     assert domain["source"] == "user"
 
     excluded_job = client.post(
-        "/api/v1/crawler/crawl",
+        "/api/v1/websites/add-website",
         json={"website_url": "https://m.facebook.com/about"},
     )
     assert excluded_job.status_code == 409
@@ -154,7 +154,7 @@ def test_exclusion_normalizes_urls_matches_subdomains_and_can_be_removed(
     )
 
     unrelated_job = client.post(
-        "/api/v1/crawler/crawl",
+        "/api/v1/websites/add-website",
         json={"website_url": "https://notfacebook.com/"},
     )
     assert unrelated_job.status_code == 202
@@ -166,7 +166,7 @@ def test_exclusion_normalizes_urls_matches_subdomains_and_can_be_removed(
     assert deleted.status_code == 204
 
     crawlable_job = client.post(
-        "/api/v1/crawler/crawl",
+        "/api/v1/websites/add-website",
         json={"website_url": "https://m.facebook.com/about"},
     )
     assert crawlable_job.status_code == 202
@@ -187,7 +187,7 @@ def test_adding_exclusion_deletes_existing_queued_jobs(client, monkeypatch):
         _noop_enqueue_job,
     )
     job = client.post(
-        "/api/v1/crawler/crawl",
+        "/api/v1/websites/add-website",
         json={"website_url": "https://pending.example/"},
     ).json()
 
@@ -266,7 +266,7 @@ def test_batch_crawl_reports_excluded_targets_without_creating_jobs(
     assert exclusion.status_code == 201
 
     response = client.post(
-        "/api/v1/crawler/crawl/batch",
+        "/api/v1/websites/add-websites",
         json={
             "website_urls": [
                 "https://shop.blocked.example/",

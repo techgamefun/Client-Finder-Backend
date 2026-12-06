@@ -14,13 +14,13 @@ from app.models import (
     Contact,
     UserGmailAssignment,
     Website,
-    WebsiteCrawl,
 )
 from app.services import gmail
 from app.api import email_templates as email_templates_api
 from app.api import settings as settings_api
 from conftest import (
     TestingSessionLocal,
+    WebsiteCrawl,
     create_invited_member,
     store_test_crawl_document,
 )

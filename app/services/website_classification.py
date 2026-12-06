@@ -3,7 +3,7 @@ from uuid import UUID
 from fastapi import HTTPException, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from app.models import Website, WebsiteClassificationJob
@@ -16,6 +16,7 @@ from app.schemas.website import (
     WebsiteClassificationJobResponse,
     WebsiteReclassificationBatchResponse,
 )
+from app.services.master_websites import get_master_crawls_by_ids
 ACTIVE_JOB_STATUSES = ("queued", "running")
 
 
@@ -36,7 +37,6 @@ def _queue_saved_website_classification(
 ) -> WebsiteClassificationJobResponse:
     website = db.scalar(
         select(Website)
-        .options(selectinload(Website.crawl))
         .where(Website.id == website_id)
     )
     if website is None:
@@ -44,12 +44,17 @@ def _queue_saved_website_classification(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Website not found.",
         )
-    if website.crawl is None:
+    crawl = (
+        get_master_crawls_by_ids([website.crawl_id]).get(website.crawl_id)
+        if website.crawl_id is not None
+        else None
+    )
+    if crawl is None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="This website has no saved crawl data to classify.",
         )
-    if not website.crawl.page_data_object_key:
+    if not crawl.get("object_key"):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="This website has no saved crawl document to classify.",
@@ -57,14 +62,14 @@ def _queue_saved_website_classification(
     job = db.scalar(
         select(WebsiteClassificationJob).where(
             WebsiteClassificationJob.website_id == website.id,
-            WebsiteClassificationJob.source_crawl_id == website.crawl.id,
+            WebsiteClassificationJob.source_crawl_id == website.crawl_id,
             WebsiteClassificationJob.status.in_(ACTIVE_JOB_STATUSES),
         )
     )
     if job is None:
         job = WebsiteClassificationJob(
             website_id=website.id,
-            source_crawl_id=website.crawl.id,
+            source_crawl_id=website.crawl_id,
         )
         try:
             with db.begin_nested():
@@ -75,7 +80,7 @@ def _queue_saved_website_classification(
                 select(WebsiteClassificationJob).where(
                     WebsiteClassificationJob.website_id == website.id,
                     WebsiteClassificationJob.source_crawl_id
-                    == website.crawl.id,
+                    == website.crawl_id,
                     WebsiteClassificationJob.status.in_(ACTIVE_JOB_STATUSES),
                 )
             )
@@ -97,7 +102,6 @@ def _queue_unclassified_classifications(
 ) -> WebsiteReclassificationBatchResponse:
     websites = db.scalars(
         select(Website)
-        .options(selectinload(Website.crawl))
         .where(Website.crawl_id.is_not(None))
     ).all()
     eligible = [
@@ -113,6 +117,12 @@ def _queue_unclassified_classifications(
             skipped_count=0,
         )
 
+    crawls = get_master_crawls_by_ids(
+        website.crawl_id for website in eligible if website.crawl_id is not None
+    )
+    eligible = [
+        website for website in eligible if website.crawl_id in crawls
+    ]
     active_jobs = db.scalars(
         select(WebsiteClassificationJob).where(
             WebsiteClassificationJob.website_id.in_(
@@ -133,16 +143,13 @@ def _queue_unclassified_classifications(
     already_queued_count = 0
     skipped_count = 0
     for website in eligible:
-        if website.crawl is None:
-            skipped_count += 1
-            continue
-        key = (website.id, website.crawl.id)
+        key = (website.id, website.crawl_id)
         if key in active_keys:
             already_queued_count += 1
             continue
         job = WebsiteClassificationJob(
             website_id=website.id,
-            source_crawl_id=website.crawl.id,
+            source_crawl_id=website.crawl_id,
         )
         try:
             with db.begin_nested():

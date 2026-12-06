@@ -735,7 +735,18 @@ def _session_response(
             detail="The active organization membership is missing.",
         )
     user_response = AuthUserResponse.model_validate(user).model_copy(
-        update={"role": active_membership.role},
+        update={
+            "role": active_membership.role,
+            "is_platform_admin": (
+                user.is_platform_admin
+                or user.email.casefold()
+                in {
+                    email.strip().casefold()
+                    for email in settings.platform_admin_emails.split(",")
+                    if email.strip()
+                }
+            ),
+        },
     )
     return AuthSessionResponse(
         user=user_response,

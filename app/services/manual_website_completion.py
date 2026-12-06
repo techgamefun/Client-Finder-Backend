@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
-from uuid import UUID
+from types import SimpleNamespace
+from uuid import UUID, uuid4
 
 from fastapi import HTTPException, status
 from sqlalchemy import select
@@ -7,14 +8,11 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from app.models import (
-    PageSpeedScan,
     PageSpeedScanJob,
     Website,
     WebsiteAhrefsDomainRatingJob,
-    WebsiteCrawl,
     WebsiteCrawlJob,
     WebsiteHypeStatFetchJob,
-    WebsiteHypeStatProfile,
 )
 from app.schemas.website_crawl import (
     ManualEnrichmentStatus,
@@ -38,6 +36,10 @@ from app.services.website_ahrefs_jobs import (
 )
 from app.services.website_hypestat_jobs import enqueue_hypestat_fetch_jobs
 from app.services.website_registry import upsert_website
+from app.services.master_websites import (
+    get_master_analytics_by_ids,
+    update_master_website_analytics,
+)
 
 
 async def complete_failed_website_crawl_manually(
@@ -97,28 +99,15 @@ def _complete_failed_website_crawl_manually(
         if payload.website_topics:
             website.site_topic = payload.website_topics
 
-        crawl = (
-            db.scalar(
-                select(WebsiteCrawl).where(
-                    WebsiteCrawl.id == website.crawl_id,
-                )
-            )
-            if website.crawl_id is not None
-            else None
+        crawl = SimpleNamespace(
+            id=uuid4(),
+            organization_id=website.organization_id,
+            website_url=website.website_url,
+            source="manual",
+            crawled_at=now,
+            page_data_object_key=None,
+            page_data_schema_version=None,
         )
-        if crawl is None:
-            crawl = db.scalar(
-                select(WebsiteCrawl).where(
-                    WebsiteCrawl.website_url == website.website_url,
-                )
-            )
-        if crawl is None:
-            crawl = WebsiteCrawl(website_url=website.website_url)
-            db.add(crawl)
-
-        crawl.source = "manual"
-        crawl.crawled_at = now
-        db.flush()
         document = payload.model_dump(mode="json")
         document.update(
             {
@@ -154,6 +143,30 @@ def _complete_failed_website_crawl_manually(
             db,
         )
         db.commit()
+        if website.master_website_id is None:
+            raise RuntimeError(
+                "Manually completed website has no master catalog identity."
+            )
+        update_master_website_analytics(
+            website.master_website_id,
+            "site_topic",
+            payload.website_topics,
+        )
+        update_master_website_analytics(
+            website.master_website_id,
+            "crawl",
+            {
+                "id": str(crawl.id),
+                "website_url": crawl.website_url,
+                "crawled_at": crawl.crawled_at.isoformat(),
+                "source": crawl.source,
+                "object_key": crawl.page_data_object_key,
+                "schema_version": crawl.page_data_schema_version,
+                "site_type": payload.site_type,
+                "website_topics": payload.website_topics,
+                "language": payload.language,
+            },
+        )
     except Exception:
         db.rollback()
         raise
@@ -180,7 +193,18 @@ def _queue_ahrefs_if_needed(
     now: datetime,
     db: Session,
 ) -> tuple[list[UUID], ManualEnrichmentStatus]:
-    if website.ahrefs_domain_rating is not None:
+    analytics = get_master_analytics_by_ids(
+        [website.master_website_id]
+        if website.master_website_id is not None
+        else []
+    )
+    master_data = (
+        analytics.get(website.master_website_id, {})
+        if website.master_website_id is not None
+        else {}
+    )
+    ahrefs = master_data.get("ahrefs")
+    if isinstance(ahrefs, dict) and ahrefs.get("domain_rating") is not None:
         return [], "already_available"
     active_job = db.scalar(
         select(WebsiteAhrefsDomainRatingJob.id).where(
@@ -211,8 +235,21 @@ def _queue_hypestat_if_needed(
     user_id: UUID | None,
     db: Session,
 ) -> tuple[list[UUID], ManualEnrichmentStatus]:
-    profile = db.get(WebsiteHypeStatProfile, website.id)
-    if profile is not None and profile.status == "succeeded":
+    analytics = get_master_analytics_by_ids(
+        [website.master_website_id]
+        if website.master_website_id is not None
+        else []
+    )
+    profile = (
+        analytics.get(website.master_website_id, {}).get("hypestat")
+        if website.master_website_id is not None
+        else None
+    )
+    if (
+        isinstance(profile, dict)
+        and profile.get("status") == "succeeded"
+        and profile.get("payload") is not None
+    ):
         return [], "already_available"
     active_job = db.scalar(
         select(WebsiteHypeStatFetchJob.id).where(
@@ -231,15 +268,6 @@ def _queue_hypestat_if_needed(
     ):
         return [], "not_configured"
 
-    if profile is None:
-        profile = WebsiteHypeStatProfile(
-            website_id=website.id,
-            status="pending",
-        )
-        db.add(profile)
-    else:
-        profile.status = "pending"
-        profile.error = None
     job = WebsiteHypeStatFetchJob(
         website_id=website.id,
         created_by_user_id=user_id,
@@ -254,13 +282,21 @@ def _queue_pagespeed_if_needed(
     user_id: UUID | None,
     db: Session,
 ) -> tuple[list[UUID], ManualEnrichmentStatus]:
-    completed = set(
-        db.scalars(
-            select(PageSpeedScan.strategy).where(
-                PageSpeedScan.website_id == website.id,
-            )
-        ).all()
+    analytics = get_master_analytics_by_ids(
+        [website.master_website_id]
+        if website.master_website_id is not None
+        else []
     )
+    scans = (
+        analytics.get(website.master_website_id, {}).get("pagespeed_scans")
+        if website.master_website_id is not None
+        else None
+    )
+    completed = {
+        scan["strategy"]
+        for scan in scans.values()
+        if isinstance(scan, dict) and scan.get("strategy") in ("desktop", "mobile")
+    } if isinstance(scans, dict) else set()
     active = set(
         db.scalars(
             select(PageSpeedScanJob.strategy).where(

@@ -9,6 +9,7 @@ class TenantContext:
     user_id: UUID | None
     email: str
     role: str
+    is_platform_admin: bool = False
 
 
 _tenant_context: ContextVar[TenantContext | None] = ContextVar(

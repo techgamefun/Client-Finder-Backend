@@ -33,12 +33,18 @@ class Settings(BaseSettings):
 
     database_url: str
 
+    master_websites_db_url: str | None = None
+
     tavily_api_key: str | None = None
     octoparse_api_key: str | None = None
     access_token_secret: str | None = None
     access_token_expiry: str = "15m"
     refresh_token_secret: str | None = None
     refresh_token_expiry: str = "168h"
+    platform_admin_emails: str = Field(
+        default="",
+        validation_alias="PLATFORM_ADMIN_EMAILS",
+    )
     google_pagespeed_api_key: str | None = None
     google_oauth_client_id: str | None = None
     google_oauth_client_secret: str | None = None

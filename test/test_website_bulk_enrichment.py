@@ -1,19 +1,23 @@
 from datetime import datetime, timezone
+from uuid import uuid4
 
 import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
+from app.master_models import (
+    MasterHypeStatProfile,
+    MasterPageSpeedScan,
+    MasterWebsite,
+)
 from app.models import (
-    PageSpeedScan,
     PageSpeedScanJob,
     UserProviderCredential,
     Website,
     WebsiteAhrefsDomainRatingJob,
     WebsiteHypeStatFetchJob,
-    WebsiteHypeStatProfile,
 )
-from conftest import TestingSessionLocal
+from conftest import TestingMasterSessionLocal, TestingSessionLocal
 
 
 def _save_provider_key(provider: str) -> None:
@@ -37,6 +41,32 @@ def _create_website(db, domain: str) -> Website:
     db.add(website)
     db.flush()
     return website
+
+
+def _add_hypestat_profile(master_website_id, *, status, payload=None):
+    with TestingMasterSessionLocal() as db:
+        db.add(
+            MasterHypeStatProfile(
+                master_website_id=master_website_id,
+                status=status,
+                raw_payload=payload,
+            )
+        )
+        db.commit()
+
+
+def _add_pagespeed_scan(master_website_id, website_url, strategy):
+    with TestingMasterSessionLocal() as db:
+        db.add(
+            MasterPageSpeedScan(
+                id=uuid4(),
+                master_website_id=master_website_id,
+                website_url=website_url,
+                strategy=strategy,
+                scanned_at=datetime.now(timezone.utc),
+            )
+        )
+        db.commit()
 
 
 async def _no_enqueue(_job_ids) -> None:
@@ -95,12 +125,10 @@ def test_bulk_hypestat_queues_missing_profiles_and_skips_active_or_complete(
         missing = _create_website(db, "missing-hypestat.example")
         complete = _create_website(db, "complete-hypestat.example")
         active = _create_website(db, "active-hypestat.example")
-        db.add(
-            WebsiteHypeStatProfile(
-                website_id=complete.id,
-                status="succeeded",
-                payload={"entry": {"status": "ok"}},
-            )
+        _add_hypestat_profile(
+            complete.master_website_id,
+            status="succeeded",
+            payload={"entry": {"status": "ok"}},
         )
         db.add(
             WebsiteHypeStatFetchJob(
@@ -130,7 +158,12 @@ def test_bulk_hypestat_queues_missing_profiles_and_skips_active_or_complete(
         assert sum(job.website_id == missing_id for job in jobs) == 1
         assert sum(job.website_id == complete_id for job in jobs) == 0
         assert sum(job.website_id == active_id for job in jobs) == 1
-        profile = db.get(WebsiteHypeStatProfile, missing_id)
+        missing_website = db.get(Website, missing_id)
+    with TestingMasterSessionLocal() as db:
+        profile = db.get(
+            MasterHypeStatProfile,
+            missing_website.master_website_id,
+        )
         assert profile is not None
         assert profile.status == "pending"
 
@@ -148,13 +181,10 @@ def test_bulk_pagespeed_queues_only_missing_strategies(
         partial = _create_website(db, "partial-pagespeed.example")
         active = _create_website(db, "active-pagespeed.example")
         complete = _create_website(db, "complete-pagespeed.example")
-        db.add(
-            PageSpeedScan(
-                website_id=partial.id,
-                website_url=partial.website_url,
-                strategy="mobile",
-                category_scores={},
-            )
+        _add_pagespeed_scan(
+            partial.master_website_id,
+            partial.website_url,
+            "mobile",
         )
         db.add(
             PageSpeedScanJob(
@@ -164,13 +194,10 @@ def test_bulk_pagespeed_queues_only_missing_strategies(
             )
         )
         for strategy in ("mobile", "desktop"):
-            db.add(
-                PageSpeedScan(
-                    website_id=complete.id,
-                    website_url=complete.website_url,
-                    strategy=strategy,
-                    category_scores={},
-                )
+            _add_pagespeed_scan(
+                complete.master_website_id,
+                complete.website_url,
+                strategy,
             )
         db.commit()
         partial_id = partial.id
@@ -236,14 +263,18 @@ def test_website_enrichment_counts_cover_missing_data_across_all_websites(
         missing = _create_website(db, "missing-counts.example")
         complete = _create_website(db, "complete-counts.example")
         partial = _create_website(db, "partial-counts.example")
-        complete.ahrefs_domain_rating = 42
-        db.add(
-            WebsiteHypeStatProfile(
-                website_id=complete.id,
-                status="succeeded",
-                payload={"entry": {"status": "ok"}},
-            )
+        complete_master_id = complete.master_website_id
+        _add_hypestat_profile(
+            complete_master_id,
+            status="succeeded",
+            payload={"entry": {"status": "ok"}},
         )
+        with TestingMasterSessionLocal() as master_db:
+            master_db.get(
+                MasterWebsite,
+                complete_master_id,
+            ).ahrefs_domain_rating = 42
+            master_db.commit()
         db.add(
             WebsiteAhrefsDomainRatingJob(
                 website_id=missing.id,
@@ -265,21 +296,15 @@ def test_website_enrichment_counts_cover_missing_data_across_all_websites(
             )
         )
         for strategy in ("desktop", "mobile"):
-            db.add(
-                PageSpeedScan(
-                    website_id=complete.id,
-                    website_url=complete.website_url,
-                    strategy=strategy,
-                    category_scores={},
-                )
+            _add_pagespeed_scan(
+                complete_master_id,
+                complete.website_url,
+                strategy,
             )
-        db.add(
-            PageSpeedScan(
-                website_id=partial.id,
-                website_url=partial.website_url,
-                strategy="mobile",
-                category_scores={},
-            )
+        _add_pagespeed_scan(
+            partial.master_website_id,
+            partial.website_url,
+            "mobile",
         )
         db.commit()
 

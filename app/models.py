@@ -76,6 +76,12 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(320), nullable=False, unique=True)
     password_hash: Mapped[str] = mapped_column(String(256), nullable=False)
     role: Mapped[str] = mapped_column(String(20), nullable=False)
+    is_platform_admin: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default="false",
+    )
     first_name: Mapped[str | None] = mapped_column(String(100))
     last_name: Mapped[str | None] = mapped_column(String(100))
     is_active: Mapped[bool] = mapped_column(
@@ -1005,79 +1011,6 @@ class DiscoveryProviderJob(TenantOwnedMixin, Base):
     )
 
 
-class WebsiteCrawl(TenantOwnedMixin, Base):
-    __tablename__ = "website_crawls"
-
-    id: Mapped[UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        primary_key=True,
-        default=uuid4,
-    )
-    website_url: Mapped[str] = mapped_column(
-        String(2000),
-        nullable=False,
-    )
-    page_data_object_key: Mapped[str | None] = mapped_column(String(1024))
-    page_data_schema_version: Mapped[int | None] = mapped_column(Integer)
-    source: Mapped[str] = mapped_column(
-        String(20),
-        nullable=False,
-        default="crawler",
-        server_default="crawler",
-    )
-    crawled_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        server_default=func.now(),
-        nullable=False,
-    )
-
-    websites: Mapped[list["Website"]] = relationship(
-        back_populates="crawl",
-        passive_deletes=True,
-    )
-    __table_args__ = (
-        UniqueConstraint(
-            "organization_id",
-            "website_url",
-            name="uq_website_crawls_organization_url",
-        ),
-        CheckConstraint(
-            "source IN ('crawler', 'manual')",
-            name="ck_website_crawls_source_allowed",
-        ),
-    )
-
-
-class WebsiteCorpusAnalysis(TenantOwnedMixin, Base):
-    __tablename__ = "website_corpus_analyses"
-
-    website_id: Mapped[UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("websites.id", ondelete="CASCADE"),
-        primary_key=True,
-    )
-    words: Mapped[list[dict[str, Any]]] = mapped_column(
-        JSON,
-        nullable=False,
-        default=list,
-        server_default="[]",
-    )
-    algorithm_version: Mapped[int] = mapped_column(
-        Integer,
-        nullable=False,
-        default=0,
-        server_default="0",
-    )
-    source_crawled_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True),
-    )
-    computed_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        nullable=False,
-        server_default=func.now(),
-    )
-
-
 class WebsiteCorpusAnalysisJob(TenantOwnedMixin, Base):
     __tablename__ = "website_corpus_analysis_jobs"
 
@@ -1168,6 +1101,10 @@ class Website(TenantOwnedMixin, Base):
         String(255),
         nullable=False,
     )
+    master_website_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        index=True,
+    )
     business_name: Mapped[str | None] = mapped_column(String(200))
     industry: Mapped[str | None] = mapped_column(String(150))
     city: Mapped[str | None] = mapped_column(String(100))
@@ -1186,7 +1123,6 @@ class Website(TenantOwnedMixin, Base):
     favicon_url: Mapped[str | None] = mapped_column(String(2000))
     crawl_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("website_crawls.id", ondelete="SET NULL"),
     )
     category: Mapped[str | None] = mapped_column(String(64))
     page_type: Mapped[str | None] = mapped_column(String(64))
@@ -1235,15 +1171,8 @@ class Website(TenantOwnedMixin, Base):
         nullable=False,
     )
 
-    crawl: Mapped[WebsiteCrawl | None] = relationship(back_populates="websites")
     created_by_user: Mapped["User | None"] = relationship(
         foreign_keys="Website.created_by_user_id",
-    )
-    hypestat_profile: Mapped["WebsiteHypeStatProfile | None"] = relationship(
-        back_populates="website",
-        cascade="all, delete-orphan",
-        uselist=False,
-        passive_deletes=True,
     )
     search_keywords: Mapped[list[SearchKeyword]] = relationship(
         secondary=website_search_keywords,
@@ -1258,11 +1187,6 @@ class Website(TenantOwnedMixin, Base):
     website_groups: Mapped[list["WebsiteGroup"]] = relationship(
         secondary=website_group_websites,
         back_populates="websites",
-    )
-    pagespeed_scans: Mapped[list["PageSpeedScan"]] = relationship(
-        back_populates="website",
-        cascade="all, delete-orphan",
-        order_by="desc(PageSpeedScan.scanned_at)",
     )
     services: Mapped[list["WebsiteService"]] = relationship(
         back_populates="website",
@@ -1411,7 +1335,6 @@ class WebsiteClassificationJob(TenantOwnedMixin, Base):
     )
     source_crawl_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("website_crawls.id", ondelete="CASCADE"),
         nullable=False,
     )
     status: Mapped[str] = mapped_column(
@@ -1502,36 +1425,6 @@ class WebsiteGroup(TenantOwnedMixin, Base):
     )
 
 
-class WebsiteHypeStatProfile(TenantOwnedMixin, Base):
-    __tablename__ = "website_hypestat_profiles"
-
-    website_id: Mapped[UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("websites.id", ondelete="CASCADE"),
-        primary_key=True,
-    )
-    status: Mapped[str] = mapped_column(String(24), nullable=False)
-    payload: Mapped[dict[str, Any] | None] = mapped_column(JSON)
-    error: Mapped[str | None] = mapped_column(Text)
-    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    fetched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        server_default=func.now(),
-        onupdate=func.now(),
-        nullable=False,
-    )
-
-    website: Mapped[Website] = relationship(back_populates="hypestat_profile")
-
-    __table_args__ = (
-        CheckConstraint(
-            "status IN ('pending', 'succeeded', 'queued', 'failed', 'invalid_domain', 'removed')",
-            name="ck_website_hypestat_profiles_status_allowed",
-        ),
-    )
-
-
 class WebsiteHypeStatFetchJob(TenantOwnedMixin, Base):
     __tablename__ = "website_hypestat_fetch_jobs"
 
@@ -1597,8 +1490,8 @@ class WebsiteHypeStatFetchJob(TenantOwnedMixin, Base):
     )
 
 
-class WebsiteAhrefsMetrics(TenantOwnedMixin, Base):
-    __tablename__ = "website_ahrefs_metrics"
+class WebsiteAhrefsUsage(TenantOwnedMixin, Base):
+    __tablename__ = "website_ahrefs_usage"
 
     id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True),
@@ -1610,34 +1503,16 @@ class WebsiteAhrefsMetrics(TenantOwnedMixin, Base):
         ForeignKey("websites.id", ondelete="CASCADE"),
         nullable=False,
     )
-    snapshot_date: Mapped[date] = mapped_column(Date, nullable=False)
-    domain_rating: Mapped[float] = mapped_column(Float, nullable=False)
-    domain_rating_license_url: Mapped[str] = mapped_column(
-        String(2048),
-        nullable=False,
-    )
-    organic_traffic: Mapped[int | None] = mapped_column(Integer)
-    organic_traffic_cost_cents: Mapped[int | None] = mapped_column(Integer)
-    organic_keywords: Mapped[int | None] = mapped_column(Integer)
-    backlinks_live: Mapped[int | None] = mapped_column(Integer)
-    backlinks_all_time: Mapped[int | None] = mapped_column(Integer)
-    refdomains_live: Mapped[int | None] = mapped_column(Integer)
-    refdomains_all_time: Mapped[int | None] = mapped_column(Integer)
     units_used: Mapped[int | None] = mapped_column(Integer)
     fetched_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
-        server_default=func.now(),
         nullable=False,
     )
 
     __table_args__ = (
-        UniqueConstraint(
-            "website_id",
-            "created_by_user_id",
-            name="uq_website_ahrefs_metrics_website_user",
-        ),
         Index(
-            "ix_website_ahrefs_metrics_user_fetched_at",
+            "ix_website_ahrefs_usage_org_user_fetched_at",
+            "organization_id",
             "created_by_user_id",
             "fetched_at",
         ),
@@ -1743,7 +1618,6 @@ class WebsiteCrawlJob(TenantOwnedMixin, Base):
     error: Mapped[str | None] = mapped_column(Text)
     crawl_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("website_crawls.id", ondelete="SET NULL"),
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -1759,8 +1633,6 @@ class WebsiteCrawlJob(TenantOwnedMixin, Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
-    crawl: Mapped[WebsiteCrawl | None] = relationship()
-
     __table_args__ = (
         Index(
             "ix_website_crawl_jobs_organization_created_at",
@@ -1771,6 +1643,92 @@ class WebsiteCrawlJob(TenantOwnedMixin, Base):
             "ix_website_crawl_jobs_organization_completed_at",
             "organization_id",
             "completed_at",
+        ),
+    )
+
+
+class WebsiteCrawlBatchImport(TenantOwnedMixin, Base):
+    __tablename__ = "website_crawl_batch_imports"
+
+    id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid4,
+    )
+    website_urls: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default="queued",
+        server_default="queued",
+        index=True,
+    )
+    total_urls: Mapped[int] = mapped_column(Integer, nullable=False)
+    unique_url_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    processed_url_count: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default="0",
+    )
+    duplicate_count: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default="0",
+    )
+    queued_count: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default="0",
+    )
+    excluded_count: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default="0",
+    )
+    next_url_index: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default="0",
+    )
+    lease_token: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+    )
+    excluded_details: Mapped[list[dict[str, str]]] = mapped_column(
+        JSON,
+        nullable=False,
+        default=list,
+        server_default="[]",
+    )
+    error: Mapped[str | None] = mapped_column(Text)
+    group_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("website_groups.id", ondelete="SET NULL"),
+        index=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        Index(
+            "ix_website_crawl_batch_imports_organization_created_at",
+            "organization_id",
+            "created_at",
         ),
     )
 
@@ -1913,46 +1871,6 @@ class ApplicationSettings(TenantOwnedMixin, Base):
     )
 
 
-class PageSpeedScan(TenantOwnedMixin, Base):
-    __tablename__ = "pagespeed_scans"
-
-    id: Mapped[UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        primary_key=True,
-        default=uuid4,
-    )
-    website_id: Mapped[UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey(
-            "websites.id",
-            ondelete="CASCADE",
-            name="fk_pagespeed_scans_website_id_websites",
-        ),
-        nullable=False,
-    )
-    website_url: Mapped[str] = mapped_column(String(2000), nullable=False)
-    strategy: Mapped[str] = mapped_column(String(10), nullable=False)
-    category_scores: Mapped[dict[str, int | None]] = mapped_column(
-        JSON,
-        nullable=False,
-    )
-    scanned_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        server_default=func.now(),
-        nullable=False,
-    )
-
-    website: Mapped["Website"] = relationship(back_populates="pagespeed_scans")
-
-    __table_args__ = (
-        Index(
-            "ix_pagespeed_scans_website_scanned_at",
-            "website_id",
-            "scanned_at",
-        ),
-    )
-
-
 class PageSpeedScanJob(TenantOwnedMixin, Base):
     __tablename__ = "pagespeed_scan_jobs"
 
@@ -1987,7 +1905,6 @@ class PageSpeedScanJob(TenantOwnedMixin, Base):
     error: Mapped[str | None] = mapped_column(Text)
     scan_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("pagespeed_scans.id", ondelete="SET NULL"),
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -2006,8 +1923,6 @@ class PageSpeedScanJob(TenantOwnedMixin, Base):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     website: Mapped["Website"] = relationship()
-    scan: Mapped[PageSpeedScan | None] = relationship()
-
     __table_args__ = (
         Index(
             "ix_pagespeed_scan_jobs_status",
@@ -2031,21 +1946,18 @@ _TENANT_MODELS = (
     Contact,
     SearchKeyword,
     DiscoveryProviderJob,
-    WebsiteCrawl,
-    WebsiteCorpusAnalysis,
     WebsiteCorpusAnalysisJob,
     Website,
     WebsiteGroup,
-    WebsiteHypeStatProfile,
     WebsiteHypeStatFetchJob,
-    WebsiteAhrefsMetrics,
+    WebsiteAhrefsUsage,
     WebsiteAhrefsDomainRatingJob,
     WebsiteCrawlJob,
+    WebsiteCrawlBatchImport,
     WebsiteClassificationJob,
     ExcludedDomain,
     CrawlerDomainFailure,
     ApplicationSettings,
-    PageSpeedScan,
     PageSpeedScanJob,
     PushSubscription,
     UserPushPreferences,

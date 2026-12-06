@@ -10,7 +10,6 @@ from starlette.concurrency import run_in_threadpool
 from app.models import (
     Website,
     WebsiteHypeStatFetchJob,
-    WebsiteHypeStatProfile,
 )
 from app.schemas.job_queue import (
     BatchJobRetryFailure,
@@ -29,6 +28,12 @@ from app.services.redis_queue import (
     RedisQueueError,
     enqueue_hypestat_fetch_jobs as push_hypestat_fetch_jobs,
 )
+from app.services.master_websites import (
+    get_master_analytics_by_ids,
+    get_master_hypestat_succeeded_ids,
+    mark_master_hypestat_profiles_pending,
+)
+from app.tenant_context import get_tenant_context
 
 
 logger = logging.getLogger(__name__)
@@ -59,6 +64,76 @@ async def enqueue_hypestat_fetch_jobs(job_ids: list[UUID]) -> None:
             "Could not dispatch HypeStat fetch jobs; queued jobs will be "
             "picked up by worker recovery."
         )
+
+
+def create_hypestat_fetch_jobs_for_websites(
+    website_ids: list[UUID],
+    db: Session,
+) -> tuple[list[UUID], list[Website]]:
+    unique_website_ids = list(dict.fromkeys(website_ids))
+    if not unique_website_ids:
+        return [], []
+
+    settings = get_hypestat_settings(db)
+    if not settings.auto_fetch_enabled or not settings.api_key:
+        return [], []
+
+    context = get_tenant_context() or db.info.get("tenant_context")
+    user_id = context.user_id if context is not None else None
+    if user_id is None:
+        return [], []
+
+    websites = db.scalars(
+        select(Website).where(Website.id.in_(unique_website_ids))
+    ).all()
+    websites_by_id = {website.id: website for website in websites}
+    master_website_ids = [
+        website.master_website_id
+        for website in websites
+        if website.master_website_id is not None
+    ]
+    succeeded_profile_ids = get_master_hypestat_succeeded_ids(
+        master_website_ids,
+    )
+    active_website_ids = set(
+        db.scalars(
+            select(WebsiteHypeStatFetchJob.website_id).where(
+                WebsiteHypeStatFetchJob.website_id.in_(unique_website_ids),
+                WebsiteHypeStatFetchJob.status.in_(("queued", "running")),
+            )
+        ).all()
+    )
+
+    queued_websites = []
+    jobs = []
+    for website_id in unique_website_ids:
+        website = websites_by_id.get(website_id)
+        if website is None or website.id in active_website_ids:
+            continue
+        if website.master_website_id in succeeded_profile_ids:
+            continue
+        jobs.append(
+            WebsiteHypeStatFetchJob(
+                website_id=website.id,
+                created_by_user_id=user_id,
+            )
+        )
+        queued_websites.append(website)
+
+    db.add_all(jobs)
+    db.flush()
+    return [job.id for job in jobs], queued_websites
+
+
+def mark_hypestat_profiles_pending(websites: list[Website]) -> None:
+    master_website_ids = []
+    for website in websites:
+        if website.master_website_id is None:
+            raise RuntimeError(
+                f"Website {website.id} has no master website identity."
+            )
+        master_website_ids.append(website.master_website_id)
+    mark_master_hypestat_profiles_pending(master_website_ids)
 
 
 def serialize_hypestat_fetch_job(
@@ -183,17 +258,7 @@ def _retry_hypestat_fetch_job_sync(
             detail=MISSING_HYPESTAT_KEY,
         )
 
-    profile = db.get(WebsiteHypeStatProfile, website.id)
-    if profile is None:
-        profile = WebsiteHypeStatProfile(
-            website_id=website.id,
-            status="pending",
-        )
-        db.add(profile)
-    else:
-        profile.status = "pending"
-        profile.error = None
-
+    _mark_hypestat_profile_pending(website)
     job.status = "queued"
     job.attempts = 0
     job.error = None
@@ -231,6 +296,7 @@ def _retry_failed_hypestat_fetch_jobs_sync(
     ).all()
     jobs_by_id = {job.id: (job, website) for job, website in rows}
     retried_job_ids: list[UUID] = []
+    retried_websites: list[Website] = []
     failures: list[BatchJobRetryFailure] = []
     now = datetime.now(timezone.utc)
 
@@ -266,17 +332,7 @@ def _retry_failed_hypestat_fetch_jobs_sync(
             )
             continue
 
-        profile = db.get(WebsiteHypeStatProfile, website.id)
-        if profile is None:
-            db.add(
-                WebsiteHypeStatProfile(
-                    website_id=website.id,
-                    status="pending",
-                )
-            )
-        else:
-            profile.status = "pending"
-            profile.error = None
+        retried_websites.append(website)
         job.status = "queued"
         job.attempts = 0
         job.error = None
@@ -286,6 +342,8 @@ def _retry_failed_hypestat_fetch_jobs_sync(
         retried_job_ids.append(job_id)
 
     db.commit()
+    for website in retried_websites:
+        _mark_hypestat_profile_pending(website)
     return (
         BatchJobRetryResponse(
             retried_job_ids=retried_job_ids,
@@ -293,6 +351,14 @@ def _retry_failed_hypestat_fetch_jobs_sync(
         ),
         retried_job_ids,
     )
+
+
+def _mark_hypestat_profile_pending(website: Website) -> None:
+    if website.master_website_id is None:
+        raise RuntimeError(
+            f"Website {website.id} has no master website identity."
+        )
+    mark_master_hypestat_profiles_pending([website.master_website_id])
 
 
 def _queue_missing_website_hypestat_profiles(
@@ -319,14 +385,11 @@ def _queue_missing_website_hypestat_profiles(
             detail="HypeStat is not configured. Add your API key in Settings.",
         )
     website_ids = [website.id for website in websites]
-    profiles = {
-        profile.website_id: profile
-        for profile in db.scalars(
-            select(WebsiteHypeStatProfile).where(
-                WebsiteHypeStatProfile.website_id.in_(website_ids)
-            )
-        ).all()
-    }
+    master_data = get_master_analytics_by_ids(
+        website.master_website_id
+        for website in websites
+        if website.master_website_id is not None
+    )
     active_website_ids = set(
         db.scalars(
             select(WebsiteHypeStatFetchJob.website_id).where(
@@ -337,37 +400,35 @@ def _queue_missing_website_hypestat_profiles(
     )
 
     jobs: list[WebsiteHypeStatFetchJob] = []
+    queued_websites: list[Website] = []
     queued_website_ids: set[UUID] = set()
     missing_website_ids: set[UUID] = set()
     for website in websites:
-        profile = profiles.get(website.id)
+        profile = (
+            master_data.get(website.master_website_id, {}).get("hypestat")
+            if website.master_website_id is not None
+            else None
+        )
         if (
-            profile is not None
-            and profile.status == "succeeded"
-            and profile.payload is not None
+            isinstance(profile, dict)
+            and profile.get("status") == "succeeded"
+            and profile.get("payload") is not None
         ):
             continue
         missing_website_ids.add(website.id)
         if website.id in active_website_ids:
             continue
 
-        if profile is None:
-            profile = WebsiteHypeStatProfile(
-                website_id=website.id,
-                status="pending",
-            )
-            db.add(profile)
-        else:
-            profile.status = "pending"
-            profile.error = None
-
         jobs.append(WebsiteHypeStatFetchJob(website_id=website.id))
+        queued_websites.append(website)
         queued_website_ids.add(website.id)
 
     db.add_all(jobs)
     db.flush()
     job_ids = [job.id for job in jobs]
     db.commit()
+    for website in queued_websites:
+        _mark_hypestat_profile_pending(website)
     return (
         WebsiteBulkEnrichmentResponse(
             website_count=len(websites),

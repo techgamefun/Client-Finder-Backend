@@ -46,3 +46,40 @@ def test_queue_websocket_forwards_database_events(client, monkeypatch):
             "id": "job-id",
             "status": "running",
         }
+
+
+def test_non_admin_queue_listener_only_forwards_campaign_events():
+    organization_id = "organization-id"
+
+    class FakeConnection:
+        async def notifies(self):
+            for kind in ("crawler", "email_campaign_recipient"):
+                yield SimpleNamespace(
+                    payload=json.dumps(
+                        {
+                            "kind": kind,
+                            "id": "event-id",
+                            "organization_id": organization_id,
+                        }
+                    )
+                )
+
+    class FakeWebSocket:
+        sent: list[str] = []
+
+        async def send_text(self, message):
+            self.sent.append(message)
+
+    async def run():
+        websocket = FakeWebSocket()
+        await queue_events._forward_notifications(
+            websocket,
+            FakeConnection(),
+            organization_id,
+            is_platform_admin=False,
+        )
+        return websocket.sent
+
+    assert [json.loads(event)["kind"] for event in asyncio.run(run())] == [
+        "email_campaign_recipient",
+    ]

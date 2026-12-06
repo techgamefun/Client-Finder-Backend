@@ -8,15 +8,15 @@ from app.models import (
     UserProviderCredential,
     Website,
     WebsiteHypeStatFetchJob,
-    WebsiteHypeStatProfile,
 )
+from app.master_models import MasterHypeStatProfile
 from app.services import hypestat
 from app.services import hypestat_usage
 from app.services.hypestat import (
     HypeStatFetchResult,
     _parse_domain_results,
 )
-from conftest import TestingSessionLocal
+from conftest import TestingMasterSessionLocal, TestingSessionLocal
 
 
 def test_parse_bulk_response_preserves_full_profiles_and_queued_status():
@@ -179,14 +179,14 @@ def test_hypestat_usage_endpoint_returns_official_usage(client, monkeypatch):
 def test_refetch_hypestat_endpoint_updates_saved_profile(client, monkeypatch):
     website_id = uuid4()
     with TestingSessionLocal() as db:
-        db.add(
-            Website(
-                id=website_id,
-                website_url="https://refetch.example/",
-                domain="refetch.example",
-            )
+        website = Website(
+            id=website_id,
+            website_url="https://refetch.example/",
+            domain="refetch.example",
         )
+        db.add(website)
         db.commit()
+        master_website_id = website.master_website_id
 
     async def fake_fetch_profiles(domains, _api_key):
         assert domains == ["refetch.example"]
@@ -211,10 +211,11 @@ def test_refetch_hypestat_endpoint_updates_saved_profile(client, monkeypatch):
     assert result["payload"]["entry"]["domain"] == "refetch.example"
     assert result["checked_at"] is not None
     assert result["fetched_at"] is not None
-    with TestingSessionLocal() as db:
+    with TestingMasterSessionLocal() as db:
         profile = db.scalar(
-            select(WebsiteHypeStatProfile).where(
-                WebsiteHypeStatProfile.website_id == website_id
+            select(MasterHypeStatProfile).where(
+                MasterHypeStatProfile.master_website_id
+                == master_website_id
             )
         )
         assert profile is not None
@@ -282,8 +283,8 @@ def test_failed_hypestat_profile_jobs_can_be_retried(client, monkeypatch):
         )
         db.add(website)
         db.flush()
-        profile = WebsiteHypeStatProfile(
-            website_id=website.id,
+        profile = MasterHypeStatProfile(
+            master_website_id=website.master_website_id,
             status="failed",
             error="Temporary upstream failure.",
         )
@@ -297,6 +298,7 @@ def test_failed_hypestat_profile_jobs_can_be_retried(client, monkeypatch):
         db.commit()
         job_id = job.id
         website_id = website.id
+        master_website_id = website.master_website_id
 
     dispatched_ids = []
 
@@ -317,7 +319,9 @@ def test_failed_hypestat_profile_jobs_can_be_retried(client, monkeypatch):
     assert dispatched_ids == [str(job_id)]
     with TestingSessionLocal() as db:
         retried_job = db.get(WebsiteHypeStatFetchJob, job_id)
-        retried_profile = db.get(WebsiteHypeStatProfile, website_id)
+    with TestingMasterSessionLocal() as db:
+        retried_profile = db.get(MasterHypeStatProfile, master_website_id)
+    with TestingSessionLocal() as db:
         assert retried_job is not None
         assert retried_job.attempts == 0
         assert retried_job.error is None

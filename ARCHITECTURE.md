@@ -296,8 +296,8 @@ available in the Jobs page's Classification tab.
 
 ### Website crawling
 
-`POST /api/v1/crawler/crawl` takes a public website URL and creates a durable
-job in PostgreSQL, then dispatches its ID through Upstash Redis. It returns
+`POST /api/v1/websites/add-website` takes a public website URL and creates a
+durable job in PostgreSQL, then dispatches its ID through Upstash Redis. It returns
 `202 Accepted`; clients poll `GET /api/v1/crawler/jobs/{job_id}` for `queued`,
 `running`, `succeeded`, or `failed` status and receive the crawl result when
 successful. `GET /api/v1/crawler/jobs` lists recent jobs for queue monitoring.

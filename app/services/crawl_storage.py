@@ -9,11 +9,10 @@ import boto3
 from botocore.config import Config as BotoConfig
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import HTTPException, status
-from sqlalchemy import event, select
-from sqlalchemy.orm import Session, object_session
+from sqlalchemy import event
+from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.models import Website, WebsiteCrawl
 
 
 CRAWL_DOCUMENT_SCHEMA_VERSION = 3
@@ -33,11 +32,8 @@ class CrawlStorageError(RuntimeError):
 logger = logging.getLogger(__name__)
 
 
-def new_crawl_object_key(organization_id: UUID, crawl_id: UUID) -> str:
-    return (
-        f"website-crawls/{organization_id}/{crawl_id}/"
-        f"{uuid4()}.json.gz"
-    )
+def new_crawl_object_key(crawl_id: UUID) -> str:
+    return f"website-crawls/{crawl_id}/{uuid4()}.json.gz"
 
 
 def stage_crawl_document(
@@ -45,9 +41,7 @@ def stage_crawl_document(
     crawl: Any,
     document: dict[str, Any],
 ) -> None:
-    if crawl.organization_id is None:
-        raise CrawlStorageError("Crawl organization must be assigned before upload.")
-    object_key = new_crawl_object_key(crawl.organization_id, crawl.id)
+    object_key = new_crawl_object_key(crawl.id)
     upload_crawl_document(object_key, document)
 
     pending_uploads = db.info.setdefault("crawl_object_uploads", [])
@@ -126,26 +120,28 @@ def load_crawl_document(object_key: str | None) -> dict[str, Any]:
     return document
 
 
-def load_crawl_response(crawl: WebsiteCrawl):
+def load_crawl_response(crawl: Any):
     from app.schemas.website_crawl import WebsiteCrawlResponse
 
-    document = load_crawl_document(crawl.page_data_object_key)
+    def field(name: str, *aliases: str) -> Any:
+        for key in (name, *aliases):
+            if isinstance(crawl, dict) and key in crawl:
+                return crawl[key]
+            if hasattr(crawl, key):
+                return getattr(crawl, key)
+        return None
+
+    document = load_crawl_document(
+        field("object_key", "page_data_object_key"),
+    )
     document["classification_signals"] = document.get("pages", [])
-    session = object_session(crawl)
-    site_type = None
-    if session is not None:
-        site_type = session.scalar(
-            select(Website.category)
-            .where(Website.crawl_id == crawl.id)
-            .limit(1),
-        )
     return WebsiteCrawlResponse.model_validate(
         {
             **document,
-            "id": crawl.id,
-            "source": crawl.source,
-            "crawled_at": crawl.crawled_at,
-            "site_type": site_type,
+            "id": field("id"),
+            "source": field("source"),
+            "crawled_at": field("crawled_at"),
+            "site_type": field("site_type"),
         },
     )
 

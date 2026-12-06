@@ -2,14 +2,18 @@ from uuid import UUID
 
 from sqlalchemy import select
 
-from conftest import TestingSessionLocal
+from conftest import (
+    TestingMasterSessionLocal,
+    TestingSessionLocal,
+    WebsiteCrawl,
+)
+from app.master_models import MasterWebsiteCrawl
 from app.models import (
     Contact,
     PageSpeedScanJob,
     UserProviderCredential,
     Website,
     WebsiteAhrefsDomainRatingJob,
-    WebsiteCrawl,
     WebsiteCrawlJob,
     WebsiteHypeStatFetchJob,
 )
@@ -110,8 +114,10 @@ def test_manual_completion_saves_data_and_queues_configured_enrichment(
         assert job is not None
         assert job.status == "manual"
         assert job.error == "Crawler service timed out."
+        crawl_id = job.crawl_id
 
-        crawl = db.get(WebsiteCrawl, job.crawl_id)
+    with TestingMasterSessionLocal() as db:
+        crawl = db.get(MasterWebsiteCrawl, crawl_id)
         assert crawl is not None
         assert crawl.source == "manual"
         document = load_crawl_document(crawl.page_data_object_key)
@@ -122,6 +128,7 @@ def test_manual_completion_saves_data_and_queues_configured_enrichment(
         assert "phones" not in document
         assert document["home_content"] == "Reporting tools for growing teams."
 
+    with TestingSessionLocal() as db:
         website = db.scalar(
             select(Website).where(Website.domain == "manual.example")
         )

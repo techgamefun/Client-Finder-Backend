@@ -9,8 +9,8 @@ from starlette.concurrency import run_in_threadpool
 
 from app.models import (
     SearchKeyword,
+    Website,
     WebsiteCrawlJob,
-    WebsiteHypeStatProfile,
 )
 from app.schemas.discovery import (
     DiscoveryWebsiteInput,
@@ -21,6 +21,10 @@ from app.schemas.discovery import (
 from app.services.application_settings import get_hypestat_settings
 from app.services.crawl_jobs import create_website_crawl_job
 from app.services.hypestat import HypeStatFetchResult, fetch_hypestat_profiles
+from app.services.master_websites import (
+    get_master_analytics_by_ids,
+    update_master_website_analytics,
+)
 from app.services.normalization import normalize_domain
 from app.services.website_registry import (
     canonical_website_url,
@@ -166,16 +170,21 @@ def _prepare_discovered_websites(
         ):
             website.search_keywords.append(search_keyword)
         if hypestat_settings.auto_fetch_enabled:
-            hypestat_profile = db.get(WebsiteHypeStatProfile, website.id)
-            if hypestat_profile is None:
-                hypestat_profile = WebsiteHypeStatProfile(
-                    website_id=website.id,
-                    status="pending",
-                )
-                db.add(hypestat_profile)
-            if hypestat_profile.status != "succeeded":
-                hypestat_profile.status = "pending"
-                hypestat_profile.error = None
+            master_data = get_master_analytics_by_ids(
+                [website.master_website_id]
+                if website.master_website_id is not None
+                else []
+            )
+            hypestat_profile = (
+                master_data.get(website.master_website_id, {}).get("hypestat")
+                if website.master_website_id is not None
+                else None
+            )
+            if not (
+                isinstance(hypestat_profile, dict)
+                and hypestat_profile.get("status") == "succeeded"
+                and hypestat_profile.get("payload") is not None
+            ):
                 hypestat_targets.append((website.id, website.domain))
             else:
                 hypestat_profiles_reused += 1
@@ -210,32 +219,38 @@ def _persist_hypestat_profiles(
     db: Session,
 ) -> None:
     website_ids = [website_id for website_id, _ in targets]
-    profiles = db.scalars(
-        select(WebsiteHypeStatProfile).where(
-            WebsiteHypeStatProfile.website_id.in_(website_ids),
-        )
+    websites = db.scalars(
+        select(Website).where(Website.id.in_(website_ids))
     ).all()
-    profiles_by_website_id = {
-        profile.website_id: profile for profile in profiles
-    }
+    websites_by_id = {website.id: website for website in websites}
     checked_at = datetime.now(timezone.utc)
     for website_id, domain in targets:
-        profile = profiles_by_website_id.get(website_id)
-        if profile is None:
+        website = websites_by_id.get(website_id)
+        if website is None or website.master_website_id is None:
             raise RuntimeError(
-                f"HypeStat profile row disappeared for website {website_id}."
+                f"Website {website_id} has no master website identity."
             )
         result = results.get(domain) or results.get(domain.casefold())
         if result is None:
-            profile.status = "failed"
-            profile.payload = None
-            profile.error = "HypeStat lookup returned no result for this website."
+            profile = {
+                "status": "failed",
+                "payload": None,
+                "error": "HypeStat lookup returned no result for this website.",
+                "checked_at": checked_at,
+                "fetched_at": None,
+            }
         else:
-            profile.status = result.status
-            profile.payload = result.payload
-            profile.error = result.error
-        profile.checked_at = checked_at
-        profile.fetched_at = (
-            checked_at if profile.status == "succeeded" else None
+            profile = {
+                "status": result.status,
+                "payload": result.payload,
+                "error": result.error,
+                "checked_at": checked_at,
+                "fetched_at": (
+                    checked_at if result.status == "succeeded" else None
+                ),
+            }
+        update_master_website_analytics(
+            website.master_website_id,
+            "hypestat",
+            profile,
         )
-    db.commit()

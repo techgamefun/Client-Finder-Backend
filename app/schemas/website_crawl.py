@@ -117,6 +117,10 @@ class WebsiteCrawlBatchRequest(WebsiteCrawlGroupAssignment):
     website_urls: list[HttpUrl] = Field(min_length=1, max_length=100)
 
 
+class WebsiteCrawlBatchImportRequest(WebsiteCrawlGroupAssignment):
+    website_urls: list[HttpUrl] = Field(min_length=1, max_length=10000)
+
+
 class WebsiteCrawlResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -191,3 +195,21 @@ class WebsiteCrawlBatchResponse(BaseModel):
     excluded: list[WebsiteCrawlBatchExcludedResponse] = Field(
         default_factory=list,
     )
+
+
+class WebsiteCrawlBatchImportResponse(BaseModel):
+    id: UUID
+    status: Literal["queued", "processing", "completed", "failed"]
+    total_urls: int
+    unique_url_count: int
+    processed_url_count: int
+    duplicate_count: int
+    queued_count: int
+    excluded_count: int
+    excluded_details: list[WebsiteCrawlBatchExcludedResponse] = Field(
+        default_factory=list,
+    )
+    error: str | None = None
+    created_at: datetime
+    updated_at: datetime
+    completed_at: datetime | None = None

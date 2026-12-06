@@ -28,13 +28,18 @@ def create_website_corpus_analysis_job(
     website_id: UUID,
     source_crawled_at: datetime,
     db: Session,
+    *,
+    existing_job: WebsiteCorpusAnalysisJob | None = None,
+    check_existing: bool = True,
 ) -> WebsiteCorpusAnalysisJob | None:
-    existing = db.scalar(
-        select(WebsiteCorpusAnalysisJob).where(
-            WebsiteCorpusAnalysisJob.website_id == website_id,
-            WebsiteCorpusAnalysisJob.source_crawled_at == source_crawled_at,
+    existing = existing_job
+    if existing is None and check_existing:
+        existing = db.scalar(
+            select(WebsiteCorpusAnalysisJob).where(
+                WebsiteCorpusAnalysisJob.website_id == website_id,
+                WebsiteCorpusAnalysisJob.source_crawled_at == source_crawled_at,
+            )
         )
-    )
     if existing is not None:
         if existing.status != "succeeded":
             return None

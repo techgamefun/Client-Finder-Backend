@@ -73,6 +73,7 @@ def create_bootstrap_admin(
         email=payload.email,
         password=payload.password,
         role="admin",
+        is_platform_admin=True,
         first_name=payload.first_name,
         last_name=payload.last_name,
     )
@@ -203,6 +204,7 @@ def _create_user(
     email: str,
     password: str,
     role: str,
+    is_platform_admin: bool = False,
     first_name: str | None = None,
     last_name: str | None = None,
 ) -> User:
@@ -211,6 +213,7 @@ def _create_user(
         email=email,
         password_hash=hash_password(password),
         role=role,
+        is_platform_admin=is_platform_admin,
         first_name=first_name,
         last_name=last_name,
     )
@@ -514,11 +517,20 @@ def _context_from_token_payload(
     if row is None:
         return None
     user, role = row
+    platform_admin_emails = {
+        email.strip().casefold()
+        for email in settings.platform_admin_emails.split(",")
+        if email.strip()
+    }
     return TenantContext(
         organization_id=organization_id,
         user_id=user.id,
         email=user.email,
         role=role,
+        is_platform_admin=(
+            user.is_platform_admin
+            or user.email.casefold() in platform_admin_emails
+        ),
     )
 
 

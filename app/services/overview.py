@@ -729,16 +729,30 @@ def build_overview(
     )
     jobs = OverviewJobs(
         crawler=OverviewQueueHealth(
-            queued=int(jobs_row.crawler_queued or 0),
-            running=int(jobs_row.crawler_running or 0),
-            failed=int(jobs_row.crawler_failed or 0),
+            queued=int(jobs_row.crawler_queued or 0)
+            if context.is_platform_admin
+            else 0,
+            running=int(jobs_row.crawler_running or 0)
+            if context.is_platform_admin
+            else 0,
+            failed=int(jobs_row.crawler_failed or 0)
+            if context.is_platform_admin
+            else 0,
         ),
         pagespeed=OverviewQueueHealth(
-            queued=int(jobs_row.pagespeed_queued or 0),
-            running=int(jobs_row.pagespeed_running or 0),
-            failed=int(jobs_row.pagespeed_failed or 0),
+            queued=int(jobs_row.pagespeed_queued or 0)
+            if context.is_platform_admin
+            else 0,
+            running=int(jobs_row.pagespeed_running or 0)
+            if context.is_platform_admin
+            else 0,
+            failed=int(jobs_row.pagespeed_failed or 0)
+            if context.is_platform_admin
+            else 0,
         ),
-        failed_badge_count=failed_badge_count,
+        failed_badge_count=failed_badge_count
+        if context.is_platform_admin
+        else 0,
     )
 
     has_detail_contact = exists(
@@ -864,13 +878,19 @@ def build_overview(
     paused_campaigns = int(attention_row.paused_campaigns or 0)
     failed_campaign_sends = int(attention_row.failed_campaign_sends or 0)
     attention_candidates = [
-        (
-            0,
-            failed_badge_count,
-            "failed_jobs",
-            f"{failed_badge_count} failed jobs are in the latest 100 from each queue.",
-            "/jobs?status=failed",
-            "failed_jobs_badge",
+        *(
+            [
+                (
+                    0,
+                    failed_badge_count,
+                    "failed_jobs",
+                    f"{failed_badge_count} failed jobs are in the latest 100 from each queue.",
+                    "/jobs?status=failed",
+                    "failed_jobs_badge",
+                ),
+            ]
+            if context.is_platform_admin
+            else []
         ),
         (
             1,

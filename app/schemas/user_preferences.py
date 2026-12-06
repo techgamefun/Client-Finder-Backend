@@ -21,17 +21,20 @@ from app.schemas.discovery import (
 
 ThemePreference = Literal["light", "dark", "system"]
 WebsiteColumn = Literal[
+    "outreach_from",
     "keywords",
     "website_type",
     "site_topic",
+    "service",
+    "service_price",
+    "language",
+    "crawled_at",
     "hypestat_monthly_visits",
     "hypestat_referring_domains",
     "hypestat_global_rank",
     "hypestat_country",
     "hypestat_backlink_countries",
     "hypestat_audience_countries",
-    "language",
-    "crawled_at",
     "ahrefs_domain_rating",
     "pagespeed_desktop_performance",
     "pagespeed_desktop_accessibility",
@@ -125,7 +128,7 @@ class WebsiteTablePreferences(BaseModel):
 
     visible_columns: list[WebsiteColumn] | None = Field(
         default=None,
-        max_length=20,
+        max_length=23,
     )
 
     @field_validator("visible_columns")

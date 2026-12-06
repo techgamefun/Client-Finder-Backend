@@ -4,11 +4,15 @@ from sqlalchemy import select
 
 from app.models import (
     Website,
-    WebsiteCorpusAnalysis,
     WebsiteCorpusAnalysisJob,
-    WebsiteCrawl,
 )
-from conftest import TestingSessionLocal, store_test_crawl_document
+from app.master_models import MasterCorpusAnalysis, MasterCorpusWord
+from app.services.master_websites import get_or_create_master_website
+from conftest import (
+    TestingSessionLocal,
+    WebsiteCrawl,
+    store_test_crawl_document,
+)
 
 
 def _create_crawled_website(
@@ -157,6 +161,61 @@ def test_corpus_analysis_jobs_search_status_and_pagination(client):
     assert result["status_counts"] == {"queued": 2, "failed": 1}
 
 
+def test_corpus_words_endpoint_reads_current_shared_master_analysis(client):
+    crawled_at = datetime(2026, 11, 14, tzinfo=timezone.utc)
+    with TestingSessionLocal() as db:
+        website = _create_crawled_website(
+            db,
+            "shared-corpus.example",
+            crawled_at=crawled_at,
+        )
+        website.master_website_id = get_or_create_master_website(
+            website.domain,
+            website.website_url,
+            {
+                "corpus": {
+                    "words": [
+                        {
+                            "word": "consulting",
+                            "score": 1.5,
+                            "is_phrase": False,
+                        }
+                    ],
+                    "algorithm_version": 2,
+                    "source_crawled_at": crawled_at.isoformat(),
+                    "computed_at": crawled_at.isoformat(),
+                }
+            },
+        )
+        website_id = website.id
+        db.commit()
+
+    response = client.get(
+        "/api/v1/websites/corpus-words",
+        params={"website_ids": str(website_id)},
+    )
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result["websites"] == [
+        {
+            "website_id": str(website_id),
+            "domain": "shared-corpus.example",
+            "words": [
+                {
+                    "word": "consulting",
+                    "score": 1.5,
+                    "is_phrase": False,
+                }
+            ],
+            "computed_at": crawled_at.isoformat().replace("+00:00", "Z"),
+        }
+    ]
+    assert result["pending_website_ids"] == []
+    with TestingSessionLocal() as db:
+        assert db.scalars(select(WebsiteCorpusAnalysisJob)).all() == []
+
+
 def test_corpus_words_endpoint_returns_saved_analysis(client):
     crawled_at = datetime(2026, 11, 14, tzinfo=timezone.utc)
     with TestingSessionLocal() as db:
@@ -165,20 +224,21 @@ def test_corpus_words_endpoint_returns_saved_analysis(client):
             "example.com",
             crawled_at=crawled_at,
         )
-        db.add(
-            WebsiteCorpusAnalysis(
-                website_id=website.id,
-                words=[
-                    {
-                        "word": "home services",
-                        "score": 1.5,
-                        "is_phrase": True,
-                    },
-                ],
+        db.add_all(
+            [
+                MasterCorpusAnalysis(
+                master_website_id=website.master_website_id,
                 algorithm_version=2,
                 source_crawled_at=crawled_at,
                 computed_at=crawled_at,
-            )
+                ),
+                MasterCorpusWord(
+                    master_website_id=website.master_website_id,
+                    word="home services",
+                    score=1.5,
+                    is_phrase=True,
+                ),
+            ],
         )
         db.commit()
         website_id = website.id

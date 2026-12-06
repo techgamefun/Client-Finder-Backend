@@ -30,6 +30,7 @@ async def _forward_notifications(
     websocket: WebSocket,
     connection: psycopg.AsyncConnection,
     organization_id: str,
+    is_platform_admin: bool,
 ) -> None:
     async for notification in connection.notifies():
         try:
@@ -40,6 +41,11 @@ async def _forward_notifications(
         if (
             not isinstance(event, dict)
             or event.get("organization_id") != organization_id
+        ):
+            continue
+        if (
+            not is_platform_admin
+            and not str(event.get("kind", "")).startswith("email_campaign")
         ):
             continue
         event.pop("organization_id", None)
@@ -69,7 +75,6 @@ async def queue_job_events(websocket: WebSocket) -> None:
     if context is None:
         await websocket.close(code=4401, reason="Your session is invalid.")
         return
-
     tenant_token = set_tenant_context(context)
     await websocket.accept()
 
@@ -81,6 +86,7 @@ async def queue_job_events(websocket: WebSocket) -> None:
                     websocket,
                     connection,
                     str(context.organization_id),
+                    context.is_platform_admin,
                 ),
             )
             disconnect_task = asyncio.create_task(
