@@ -2,7 +2,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -16,6 +16,7 @@ from app.schemas.email_templates import (
     EmailTemplateCreate,
     EmailTemplateDraftRequest,
     EmailTemplateDraftResponse,
+    EmailTemplatePageResponse,
     GroqEmailTemplateDraftResponse,
     EmailTemplatePreviewRequest,
     EmailTemplatePreviewResponse,
@@ -154,6 +155,52 @@ def list_email_templates(
             .limit(limit)
             .offset(offset)
         ).all()
+    )
+
+
+@router.get("/page", response_model=EmailTemplatePageResponse)
+def list_email_template_page(
+    org_id: UUID,
+    context: CurrentContext,
+    db: DatabaseSession,
+    search: str = Query(default="", max_length=200),
+    limit: int = Query(default=10, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+) -> EmailTemplatePageResponse:
+    _require_matching_organization(org_id, context)
+    filters = [EmailTemplate.org_id == org_id]
+    normalized_search = search.strip()
+    if normalized_search:
+        escaped_search = (
+            normalized_search.replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
+        )
+        search_pattern = f"%{escaped_search}%"
+        filters.append(
+            or_(
+                EmailTemplate.name.ilike(search_pattern, escape="\\"),
+                EmailTemplate.subject.ilike(search_pattern, escape="\\"),
+            )
+        )
+
+    total_count = db.scalar(
+        select(func.count()).select_from(EmailTemplate).where(*filters)
+    ) or 0
+    items = list(
+        db.scalars(
+            select(EmailTemplate)
+            .where(*filters)
+            .order_by(EmailTemplate.created_at.desc(), EmailTemplate.id.desc())
+            .limit(limit)
+            .offset(offset)
+        ).all()
+    )
+    return EmailTemplatePageResponse(
+        items=items,
+        total_count=total_count,
+        limit=limit,
+        offset=offset,
     )
 
 

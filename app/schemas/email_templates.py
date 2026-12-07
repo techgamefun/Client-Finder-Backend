@@ -119,6 +119,13 @@ class EmailTemplateResponse(BaseModel):
     updated_at: datetime
 
 
+class EmailTemplatePageResponse(BaseModel):
+    items: list[EmailTemplateResponse]
+    total_count: int = Field(ge=0)
+    limit: int = Field(ge=1)
+    offset: int = Field(ge=0)
+
+
 class EmailTemplateVariableMetadata(BaseModel):
     path: str
     placeholder: str

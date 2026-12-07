@@ -161,6 +161,54 @@ def test_email_template_crud_and_organization_scoping(client):
     assert client.get(f"{endpoint}/{template['id']}").status_code == 404
 
 
+def test_email_template_page_search_and_pagination(client):
+    organization_id, _ = _session_ids(client)
+    endpoint = f"/api/v1/orgs/{organization_id}/templates"
+    names = ["First", "Second", "Third"]
+    for name in names:
+        created = client.post(
+            endpoint,
+            json={
+                "name": name,
+                "subject": (
+                    "Renewal follow-up"
+                    if name == "Second"
+                    else f"{name} subject"
+                ),
+                "body_content": f"<p>{name} content</p>",
+            },
+        )
+        assert created.status_code == 201
+
+    first_page = client.get(
+        f"{endpoint}/page",
+        params={"limit": 2, "offset": 0},
+    )
+    assert first_page.status_code == 200
+    assert first_page.json()["total_count"] == 3
+    assert first_page.json()["limit"] == 2
+    assert len(first_page.json()["items"]) == 2
+
+    second_page = client.get(
+        f"{endpoint}/page",
+        params={"limit": 2, "offset": 2},
+    )
+    assert second_page.status_code == 200
+    assert len(second_page.json()["items"]) == 1
+    assert {
+        item["name"]
+        for item in first_page.json()["items"] + second_page.json()["items"]
+    } == set(names)
+
+    searched = client.get(
+        f"{endpoint}/page",
+        params={"search": "renewal", "limit": 10, "offset": 0},
+    )
+    assert searched.status_code == 200
+    assert searched.json()["total_count"] == 1
+    assert [item["name"] for item in searched.json()["items"]] == ["Second"]
+
+
 def test_generate_email_template_draft_uses_personal_key_without_saving(
     client,
     monkeypatch,
