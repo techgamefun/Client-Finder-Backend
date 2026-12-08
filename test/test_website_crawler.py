@@ -4,7 +4,7 @@ from uuid import UUID
 
 import httpx
 import pytest
-from sqlalchemy import create_engine, event, func, select
+from sqlalchemy import create_engine, event, func, inspect, select
 from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -16,6 +16,9 @@ from app.models import (
     Website,
     WebsiteAhrefsDomainRatingJob,
     WebsiteCrawlJob,
+    WebsiteCrawlBatchImport,
+    WebsiteCrawlBatchImportChunk,
+    WebsiteCrawlBatchImportUrl,
     WebsiteGroup,
     WebsiteHypeStatFetchJob,
 )
@@ -466,7 +469,7 @@ def test_large_crawl_import_processes_urls_in_background_chunks(
     )
     website_urls = [
         f"https://import-{index}.example/"
-        for index in range(101)
+        for index in range(501)
     ]
     website_urls.append(website_urls[0])
 
@@ -477,14 +480,54 @@ def test_large_crawl_import_processes_urls_in_background_chunks(
 
     assert response.status_code == 202, response.text
     import_data = response.json()
-    assert import_data["total_urls"] == 102
-    assert import_data["unique_url_count"] == 101
+    assert import_data["total_urls"] == 502
+    assert import_data["unique_url_count"] == 501
     assert import_data["duplicate_count"] == 1
 
-    processed_chunks = [
-        process_next_website_crawl_import(TestingSessionLocal),
-        process_next_website_crawl_import(TestingSessionLocal),
-    ]
+    with TestingSessionLocal() as db:
+        import_job = db.get(WebsiteCrawlBatchImport, UUID(import_data["id"]))
+        assert import_job is not None
+        assert "website_urls" in inspect(import_job).unloaded
+        assert db.scalar(
+            select(func.count())
+            .select_from(WebsiteCrawlBatchImportUrl)
+            .where(WebsiteCrawlBatchImportUrl.import_id == import_job.id)
+        ) == 501
+        chunks = db.scalars(
+            select(WebsiteCrawlBatchImportChunk)
+            .where(WebsiteCrawlBatchImportChunk.import_id == import_job.id)
+            .order_by(WebsiteCrawlBatchImportChunk.start_url_index)
+        ).all()
+        assert [
+            (chunk.start_url_index, chunk.end_url_index)
+            for chunk in chunks
+        ] == [(0, 500), (500, 501)]
+        chunks[0].status = "processing"
+        chunks[0].lease_token = UUID("00000000-0000-0000-0000-000000000001")
+        chunks[0].lease_expires_at = datetime.now(timezone.utc) + timedelta(
+            minutes=1
+        )
+        db.commit()
+
+    later_chunk = process_next_website_crawl_import(TestingSessionLocal)
+    assert later_chunk is not None
+    assert len(later_chunk[1]) == 1
+    assert process_next_website_crawl_import(TestingSessionLocal) is None
+    with TestingSessionLocal() as db:
+        first_chunk = db.scalar(
+            select(WebsiteCrawlBatchImportChunk).where(
+                WebsiteCrawlBatchImportChunk.import_id
+                == UUID(import_data["id"]),
+                WebsiteCrawlBatchImportChunk.start_url_index == 0,
+            )
+        )
+        assert first_chunk is not None
+        first_chunk.lease_expires_at = datetime.now(timezone.utc) - timedelta(
+            seconds=1
+        )
+        db.commit()
+    earlier_chunk = process_next_website_crawl_import(TestingSessionLocal)
+    processed_chunks = [later_chunk, earlier_chunk]
     assert all(
         result is not None and result[0] == UUID(import_data["id"])
         for result in processed_chunks
@@ -513,32 +556,32 @@ def test_large_crawl_import_processes_urls_in_background_chunks(
     import_data = status_response.json()
 
     assert import_data["status"] == "completed", import_data
-    assert import_data["processed_url_count"] == 101
-    assert import_data["queued_count"] == 101
+    assert import_data["processed_url_count"] == 501
+    assert import_data["queued_count"] == 501
     assert import_data["excluded_count"] == 0
-    assert sorted(map(len, enqueued_batches)) == [1, 100]
+    assert sorted(map(len, enqueued_batches)) == [1, 500]
 
     with TestingSessionLocal() as db:
-        assert db.scalar(select(func.count()).select_from(WebsiteCrawlJob)) == 101
+        assert db.scalar(select(func.count()).select_from(WebsiteCrawlJob)) == 501
         hypestat_jobs = db.scalars(
             select(WebsiteHypeStatFetchJob)
         ).all()
-        assert len(hypestat_jobs) == 101
+        assert len(hypestat_jobs) == 501
         assert {job.id for job in hypestat_jobs} == set(hypestat_job_ids)
         ahrefs_jobs = db.scalars(
             select(WebsiteAhrefsDomainRatingJob)
         ).all()
-        assert len(ahrefs_jobs) == 101
+        assert len(ahrefs_jobs) == 501
         assert {job.id for job in ahrefs_jobs} == set(ahrefs_job_ids)
 
 
-def test_crawl_import_rejects_more_than_ten_thousand_urls(client):
+def test_crawl_import_rejects_more_than_one_hundred_thousand_urls(client):
     response = client.post(
         "/api/v1/websites/add-websites/imports",
         json={
             "website_urls": [
                 f"https://limit-{index}.example/"
-                for index in range(10001)
+                for index in range(100001)
             ],
         },
     )
@@ -546,20 +589,20 @@ def test_crawl_import_rejects_more_than_ten_thousand_urls(client):
     assert response.status_code == 422
 
 
-def test_crawl_import_accepts_ten_thousand_urls(client):
+def test_crawl_import_accepts_one_hundred_thousand_urls(client):
     response = client.post(
         "/api/v1/websites/add-websites/imports",
         json={
             "website_urls": [
                 f"https://maximum-{index}.example/"
-                for index in range(10000)
+                for index in range(100000)
             ],
         },
     )
 
     assert response.status_code == 202, response.text
-    assert response.json()["total_urls"] == 10000
-    assert response.json()["unique_url_count"] == 10000
+    assert response.json()["total_urls"] == 100000
+    assert response.json()["unique_url_count"] == 100000
 
 
 def test_crawl_endpoint_reports_redis_queue_failure(client, monkeypatch):

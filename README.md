@@ -133,10 +133,11 @@ over the WebSocket endpoint `/api/v1/queue/events`. PostgreSQL publishes an
 event after a job is created or updated, including when a separate worker
 process changes it. The frontend reconnects and refreshes affected job data
 when it receives an event; it does not continuously poll those job statuses.
-The Add Websites dialog accepts up to 10,000 URLs per submission. Submissions
-over 100 URLs are stored as durable imports and processed in 100-URL chunks in
-the background; the dialog reports progress and queued/excluded counts. CSV
-imports in the Indexing tab remain limited to 100 websites per batch. The
+The Add Websites dialog accepts up to 100,000 URLs per submission. Submissions
+over 100 URLs are stored as durable imports, staged as indexed URL rows, and
+processed in independently leased 500-URL chunks by a bounded four-worker pool; the
+dialog reports progress and queued/excluded counts. CSV imports in the Indexing
+tab use a separate flow and accept up to 100,000 rows and 100 MB per file. The
 dialog uses `POST /api/v1/websites/add-website` for one URL,
 `POST /api/v1/websites/add-websites` for 2–100 URLs, and
 `POST /api/v1/websites/add-websites/imports` for larger imports; import progress

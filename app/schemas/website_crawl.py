@@ -118,7 +118,7 @@ class WebsiteCrawlBatchRequest(WebsiteCrawlGroupAssignment):
 
 
 class WebsiteCrawlBatchImportRequest(WebsiteCrawlGroupAssignment):
-    website_urls: list[HttpUrl] = Field(min_length=1, max_length=10000)
+    website_urls: list[HttpUrl] = Field(min_length=1, max_length=100000)
 
 
 class WebsiteCrawlResponse(BaseModel):

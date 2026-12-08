@@ -5,11 +5,18 @@ from datetime import datetime, timezone
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, insert, or_, select
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from app.models import WebsiteCrawlJob, WebsiteGroup
+from app.models import (
+    Website,
+    WebsiteCrawlJob,
+    WebsiteGroup,
+    website_group_websites,
+)
 from app.schemas.job_queue import (
     BatchJobRetryFailure,
     BatchJobRetryResponse,
@@ -124,10 +131,9 @@ def _create_website_crawl_jobs_sync(
         organization_id=organization_id,
         created_by_user_id=created_by_user_id,
     )
-    group_website_ids: set[UUID] = set()
     if group is not None:
         db.add(group)
-        group_website_ids = {website.id for website in group.websites}
+        db.flush()
 
     unique_urls: list[tuple[str, str]] = []
     for website_url in website_urls:
@@ -163,11 +169,9 @@ def _create_website_crawl_jobs_sync(
         registry_urls,
         discovery_source="manual",
     )
+    if group is not None:
+        _link_websites_to_group(db, group, registry_websites)
     for website in registry_websites:
-        if group is not None:
-            if website.id not in group_website_ids:
-                group.websites.append(website)
-                group_website_ids.add(website.id)
         job = WebsiteCrawlJob(website_url=website.website_url, status="queued")
         db.add(job)
         jobs.append(job)
@@ -283,8 +287,8 @@ def _create_website_crawl_job_sync(
         )
     if group is not None:
         db.add(group)
-        if website not in group.websites:
-            group.websites.append(website)
+        db.flush()
+        _link_websites_to_group(db, group, [website])
     job = WebsiteCrawlJob(website_url=website.website_url, status="queued")
     db.add(job)
     db.flush()
@@ -349,6 +353,50 @@ def _resolve_website_group(
         created_by_user_id=created_by_user_id,
         name=new_group_name.strip(),
     )
+
+
+def _link_websites_to_group(
+    db: Session,
+    group: WebsiteGroup,
+    websites: list[Website],
+) -> None:
+    if not websites:
+        return
+
+    links = [
+        {"website_group_id": group.id, "website_id": website.id}
+        for website in websites
+    ]
+    dialect = db.get_bind().dialect.name
+    if dialect == "postgresql":
+        for start_index in range(0, len(links), 400):
+            statement = postgresql_insert(website_group_websites).values(
+                links[start_index : start_index + 400]
+            )
+            db.execute(statement.on_conflict_do_nothing())
+        return
+    if dialect == "sqlite":
+        for start_index in range(0, len(links), 400):
+            statement = sqlite_insert(website_group_websites).values(
+                links[start_index : start_index + 400]
+            )
+            db.execute(statement.on_conflict_do_nothing())
+        return
+
+    website_ids = [website.id for website in websites]
+    existing_ids = set(
+        db.scalars(
+            select(website_group_websites.c.website_id).where(
+                website_group_websites.c.website_group_id == group.id,
+                website_group_websites.c.website_id.in_(website_ids),
+            )
+        ).all()
+    )
+    missing_links = [
+        link for link in links if link["website_id"] not in existing_ids
+    ]
+    if missing_links:
+        db.execute(insert(website_group_websites), missing_links)
 
 
 def get_website_crawl_job(

@@ -28,7 +28,13 @@ from sqlalchemy import (
 )
 from sqlalchemy import inspect
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped, Session, mapped_column, relationship, with_loader_criteria
+from sqlalchemy.orm import (
+    Mapped,
+    Session,
+    mapped_column,
+    relationship,
+    with_loader_criteria,
+)
 
 from app.database import Base
 from app.tenant_context import get_tenant_context
@@ -1655,7 +1661,11 @@ class WebsiteCrawlBatchImport(TenantOwnedMixin, Base):
         primary_key=True,
         default=uuid4,
     )
-    website_urls: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    website_urls: Mapped[list[str]] = mapped_column(
+        JSON,
+        nullable=False,
+        deferred=True,
+    )
     status: Mapped[str] = mapped_column(
         String(20),
         nullable=False,
@@ -1729,6 +1739,69 @@ class WebsiteCrawlBatchImport(TenantOwnedMixin, Base):
             "ix_website_crawl_batch_imports_organization_created_at",
             "organization_id",
             "created_at",
+        ),
+    )
+
+
+class WebsiteCrawlBatchImportUrl(Base):
+    __tablename__ = "website_crawl_batch_import_urls"
+
+    import_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey(
+            "website_crawl_batch_imports.id",
+            ondelete="CASCADE",
+        ),
+        primary_key=True,
+    )
+    url_index: Mapped[int] = mapped_column(Integer, primary_key=True)
+    website_url: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class WebsiteCrawlBatchImportChunk(Base):
+    __tablename__ = "website_crawl_batch_import_chunks"
+
+    id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid4,
+    )
+    import_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey(
+            "website_crawl_batch_imports.id",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+    )
+    start_url_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    end_url_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default="queued",
+        server_default="queued",
+    )
+    lease_token: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "import_id",
+            "start_url_index",
+            name="uq_website_crawl_batch_import_chunks_import_start",
+        ),
+        Index(
+            "ix_website_crawl_batch_import_chunks_status_lease",
+            "status",
+            "lease_expires_at",
+        ),
+        Index(
+            "ix_website_crawl_batch_import_chunks_import_start",
+            "import_id",
+            "start_url_index",
         ),
     )
 
