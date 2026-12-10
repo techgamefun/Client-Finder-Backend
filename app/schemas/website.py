@@ -157,6 +157,7 @@ class WebsiteRegistryPageResponse(BaseModel):
     items: list[WebsiteResponse]
     total_count: int | None
     has_more: bool
+    next_cursor: str | None = None
     indexed_count: int
     website_count: int
 

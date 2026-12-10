@@ -72,6 +72,13 @@ class Settings(BaseSettings):
     vapid_private_key: str | None = None
     vapid_subject: str | None = None
     frontend_origins: str = Field(validation_alias="FRONTEND_URL")
+    job_retention_enabled: bool = False
+    job_retention_interval_seconds: int = Field(default=3600, ge=60)
+    job_retention_batch_size: int = Field(default=500, ge=1, le=5000)
+    succeeded_job_retention_days: int = Field(default=90, ge=1)
+    failed_job_retention_days: int = Field(default=180, ge=1)
+    cancelled_job_retention_days: int = Field(default=30, ge=1)
+    completed_import_retention_days: int = Field(default=90, ge=1)
     @field_validator("access_token_expiry")
     @classmethod
     def validate_access_token_expiry(cls, value: str) -> str:

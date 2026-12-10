@@ -419,6 +419,7 @@ def list_website_registry_page(
     db: WebsiteSession,
     limit: int = Query(default=25, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
+    cursor: Annotated[str | None, Query(max_length=500)] = None,
     include_counts: bool = Query(default=True),
     search: Annotated[str, Query(max_length=300)] = "",
     status_filter: Literal[
@@ -495,6 +496,41 @@ def list_website_registry_page(
     sort_by: WebsiteSortKey | None = Query(default=None),
     sort_direction: Literal["ascending", "descending"] = "ascending",
 ) -> WebsiteRegistryPageResponse:
+    if cursor is not None and (
+        search
+        or sort_by is not None
+        or any(
+            value is not None
+            for value in (
+                status_filter,
+                page_type,
+                category,
+                discovery_source,
+                minimum_monthly_visits,
+                minimum_referring_domains,
+                maximum_global_rank,
+                pagespeed_strategy,
+                pagespeed_category,
+                minimum_pagespeed_score,
+                maximum_pagespeed_score,
+                minimum_ahrefs_domain_rating,
+                maximum_ahrefs_domain_rating,
+                hypestat_country,
+                backlink_country,
+                audience_country,
+                group_id,
+                service_type or None,
+                service_direction,
+                service_currency,
+                minimum_service_price,
+                maximum_service_price,
+            )
+        )
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Cursor pagination supports the default registry ordering only.",
+        )
     if (
         minimum_pagespeed_score is not None
         or maximum_pagespeed_score is not None
@@ -533,11 +569,20 @@ def list_website_registry_page(
         )
     registry_query_started_at = perf_counter()
     logger.info("Registry page: querying tenant website registry")
-    websites, total_count, has_more, indexed_count, website_count = (
+    try:
+        (
+            websites,
+            total_count,
+            has_more,
+            indexed_count,
+            website_count,
+            next_cursor,
+        ) = (
         get_website_registry_page(
             db,
             limit=limit,
             offset=offset,
+            cursor=cursor,
             search=search,
             group_id=group_id,
             status=status_filter,
@@ -565,7 +610,12 @@ def list_website_registry_page(
             sort_direction=sort_direction,
             include_counts=include_counts,
         )
-    )
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
     logger.info(
         "Registry page: loaded %s websites in %.3f s",
         len(websites),
@@ -611,6 +661,7 @@ def list_website_registry_page(
         ],
         total_count=total_count,
         has_more=has_more,
+        next_cursor=next_cursor,
         indexed_count=indexed_count,
         website_count=website_count,
     )

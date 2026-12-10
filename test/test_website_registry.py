@@ -103,6 +103,58 @@ def test_registry_stats_can_load_separately_from_the_page(client):
     }
 
 
+def test_registry_page_cursor_pagination(client):
+    with TestingSessionLocal() as db:
+        older = Website(
+            website_url="https://older.example/",
+            domain="older.example",
+            created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        )
+        newer = Website(
+            website_url="https://newer.example/",
+            domain="newer.example",
+            created_at=datetime(2026, 1, 2, tzinfo=timezone.utc),
+        )
+        db.add_all([older, newer])
+        db.commit()
+
+    first_page = client.get(
+        "/api/v1/websites/registry-page",
+        params={"limit": 1, "include_counts": "false"},
+    )
+    assert first_page.status_code == 200
+    first_data = first_page.json()
+    assert [item["domain"] for item in first_data["items"]] == [
+        "newer.example",
+    ]
+    assert first_data["has_more"] is True
+    assert first_data["next_cursor"]
+
+    second_page = client.get(
+        "/api/v1/websites/registry-page",
+        params={
+            "limit": 1,
+            "include_counts": "false",
+            "cursor": first_data["next_cursor"],
+        },
+    )
+    assert second_page.status_code == 200
+    second_data = second_page.json()
+    assert [item["domain"] for item in second_data["items"]] == [
+        "older.example",
+    ]
+    assert second_data["has_more"] is False
+    assert second_data["next_cursor"] is None
+
+
+def test_registry_page_rejects_cursor_with_filters(client):
+    response = client.get(
+        "/api/v1/websites/registry-page",
+        params={"cursor": "invalid", "search": "example"},
+    )
+    assert response.status_code == 422
+
+
 def test_websites_endpoint_returns_domain_and_crawl_details(client):
     with TestingSessionLocal() as db:
         crawl = WebsiteCrawl(

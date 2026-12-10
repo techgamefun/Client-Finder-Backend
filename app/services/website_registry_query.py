@@ -1,3 +1,5 @@
+import base64
+import binascii
 import json
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -7,6 +9,7 @@ from uuid import UUID
 from sqlalchemy import (
     JSON,
     String,
+    and_,
     case,
     cast,
     exists,
@@ -476,6 +479,39 @@ def _normalized_sort_value(value: Any) -> Any:
     return value
 
 
+def _encode_registry_cursor(website: Website) -> str:
+    payload = json.dumps(
+        {
+            "created_at": website.created_at.isoformat(),
+            "id": str(website.id),
+        },
+        separators=(",", ":"),
+    ).encode()
+    return base64.urlsafe_b64encode(payload).decode().rstrip("=")
+
+
+def _decode_registry_cursor(cursor: str) -> tuple[datetime, UUID]:
+    try:
+        padding = "=" * (-len(cursor) % 4)
+        payload = json.loads(
+            base64.urlsafe_b64decode(cursor + padding).decode(),
+        )
+        created_at = datetime.fromisoformat(payload["created_at"])
+        website_id = UUID(payload["id"])
+    except (
+        KeyError,
+        TypeError,
+        ValueError,
+        UnicodeDecodeError,
+        binascii.Error,
+        json.JSONDecodeError,
+    ) as exc:
+        raise ValueError("Invalid website registry cursor.") from exc
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=timezone.utc)
+    return created_at.astimezone(timezone.utc), website_id
+
+
 def get_website_registry_page(
     db: Session,
     *,
@@ -507,7 +543,8 @@ def get_website_registry_page(
     sort_by: WebsiteSortKey | None,
     sort_direction: Literal["ascending", "descending"],
     include_counts: bool = True,
-) -> tuple[list[Website], int | None, bool, int, int]:
+    cursor: str | None = None,
+) -> tuple[list[Website], int | None, bool, int, int, str | None]:
     conditions = _tenant_conditions(
         db,
         group_id=group_id,
@@ -567,21 +604,40 @@ def get_website_registry_page(
             .options(*page_load_options)
             .where(*conditions)
             .order_by(Website.created_at.desc(), Website.id.desc())
-            .limit(limit + (0 if include_counts else 1))
-            .offset(page_offset)
         )
+        if cursor is not None:
+            cursor_created_at, cursor_id = _decode_registry_cursor(cursor)
+            query = query.where(
+                or_(
+                    Website.created_at < cursor_created_at,
+                    and_(
+                        Website.created_at == cursor_created_at,
+                        Website.id < cursor_id,
+                    ),
+                )
+            )
+            page_offset = 0
+        query = query.limit(limit + 1).offset(page_offset)
         page_results = db.scalars(query).all()
+        has_more = len(page_results) > limit
+        page_results = page_results[:limit]
         has_more = (
             page_offset + len(page_results) < total_count
-            if total_count is not None
-            else len(page_results) > limit
+            if total_count is not None and cursor is None
+            else has_more
+        )
+        next_cursor = (
+            _encode_registry_cursor(page_results[-1])
+            if has_more and page_results
+            else None
         )
         return (
-            page_results[:limit],
+            page_results,
             total_count,
             has_more,
             indexed_count,
             website_count,
+            next_cursor,
         )
 
     tenant_sort = _tenant_sort_column(sort_by) if sort_by is not None else None
@@ -679,7 +735,7 @@ def get_website_registry_page(
     has_more = offset + len(page_candidates) < total_count
     page_ids = [row[0].id for row in page_candidates]
     if not page_ids:
-        return [], total_count, False, indexed_count, website_count
+        return [], total_count, False, indexed_count, website_count, None
 
     page_websites = db.scalars(
         select(Website)
@@ -693,6 +749,7 @@ def get_website_registry_page(
         has_more,
         indexed_count,
         website_count,
+        None,
     )
 
 

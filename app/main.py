@@ -17,6 +17,7 @@ from app.services.website_crawl_imports import (
 from app.services.website_analytics_snapshots import (
     run_website_analytics_snapshot_worker,
 )
+from app.services.job_retention import run_job_retention_worker
 
 from app.api.auth import router as auth_router
 from app.api.media import router as media_router
@@ -145,12 +146,16 @@ async def lifespan(app: FastAPI):
     pool_token = install_http_client_pool(http_client_pool)
     website_import_worker = None
     website_analytics_worker = None
+    job_retention_worker = None
     if settings.environment != "test":
         website_import_worker = asyncio.create_task(
             run_website_crawl_import_worker(app.state.session_factory),
         )
         website_analytics_worker = asyncio.create_task(
             run_website_analytics_snapshot_worker(app.state.session_factory),
+        )
+        job_retention_worker = asyncio.create_task(
+            run_job_retention_worker(app.state.session_factory),
         )
     try:
         yield
@@ -165,6 +170,12 @@ async def lifespan(app: FastAPI):
             website_analytics_worker.cancel()
             try:
                 await website_analytics_worker
+            except asyncio.CancelledError:
+                pass
+        if job_retention_worker is not None:
+            job_retention_worker.cancel()
+            try:
+                await job_retention_worker
             except asyncio.CancelledError:
                 pass
         reset_http_client_pool(pool_token)

@@ -1084,6 +1084,13 @@ class WebsiteCorpusAnalysisJob(TenantOwnedMixin, Base):
             "created_at",
         ),
         Index(
+            "ix_corpus_jobs_org_status_created_at",
+            "organization_id",
+            "status",
+            "created_at",
+            "id",
+        ),
+        Index(
             "ix_website_corpus_analysis_jobs_website_created_at",
             "website_id",
             "created_at",
@@ -1204,11 +1211,6 @@ class Website(TenantOwnedMixin, Base):
     __table_args__ = (
         UniqueConstraint(
             "organization_id",
-            "website_url",
-            name="uq_websites_organization_url",
-        ),
-        UniqueConstraint(
-            "organization_id",
             "domain",
             name="uq_websites_organization_domain",
         ),
@@ -1223,6 +1225,12 @@ class Website(TenantOwnedMixin, Base):
             "ix_websites_organization_created_at",
             "organization_id",
             "created_at",
+        ),
+        Index(
+            "ix_websites_org_created_at_id",
+            "organization_id",
+            "created_at",
+            "id",
         ),
     )
 
@@ -1388,6 +1396,13 @@ class WebsiteClassificationJob(TenantOwnedMixin, Base):
             "created_at",
         ),
         Index(
+            "ix_classification_jobs_org_status_created_at",
+            "organization_id",
+            "status",
+            "created_at",
+            "id",
+        ),
+        Index(
             "ix_website_classification_jobs_website_created_at",
             "website_id",
             "created_at",
@@ -1511,6 +1526,13 @@ class WebsiteHypeStatFetchJob(TenantOwnedMixin, Base):
             "created_at",
         ),
         Index(
+            "ix_hypestat_jobs_org_status_created_at",
+            "organization_id",
+            "status",
+            "created_at",
+            "id",
+        ),
+        Index(
             "ix_website_hypestat_fetch_jobs_website_created_at",
             "website_id",
             "created_at",
@@ -1614,6 +1636,13 @@ class WebsiteAhrefsDomainRatingJob(TenantOwnedMixin, Base):
             "created_at",
         ),
         Index(
+            "ix_ahrefs_jobs_org_status_created_at",
+            "organization_id",
+            "status",
+            "created_at",
+            "id",
+        ),
+        Index(
             "ix_website_ahrefs_domain_rating_jobs_website_created_at",
             "website_id",
             "created_at",
@@ -1671,6 +1700,19 @@ class WebsiteCrawlJob(TenantOwnedMixin, Base):
             "ix_website_crawl_jobs_organization_completed_at",
             "organization_id",
             "completed_at",
+        ),
+        Index(
+            "ix_crawl_jobs_org_status_created_at",
+            "organization_id",
+            "status",
+            "created_at",
+            "id",
+        ),
+        Index(
+            "ix_website_crawl_jobs_queued_created_at",
+            "created_at",
+            postgresql_where=text("status = 'queued'"),
+            sqlite_where=text("status = 'queued'"),
         ),
     )
 
@@ -2028,6 +2070,13 @@ class PageSpeedScanJob(TenantOwnedMixin, Base):
             "ix_pagespeed_scan_jobs_organization_created_at",
             "organization_id",
             "created_at",
+        ),
+        Index(
+            "ix_pagespeed_jobs_org_status_created_at",
+            "organization_id",
+            "status",
+            "created_at",
+            "id",
         ),
         Index(
             "ix_pagespeed_scan_jobs_website_created_at",
