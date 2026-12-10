@@ -1,11 +1,12 @@
 from collections.abc import Iterable
 from collections import defaultdict
 from copy import deepcopy
+from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import JSON, and_, delete, func, select, update
+from sqlalchemy import JSON, and_, case, delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session, aliased
@@ -24,6 +25,371 @@ from app.models import Website
 
 
 ANALYTICS_QUERY_BATCH_SIZE = 10_000
+PAGE_SPEED_CATEGORIES = (
+    "performance",
+    "accessibility",
+    "best-practices",
+    "seo",
+)
+
+
+@dataclass
+class MasterWebsiteAnalyticsAggregate:
+    rating_values: list[float] = field(default_factory=list)
+    hypestat_count: int = 0
+    pagespeed_any_count: int = 0
+    pagespeed_counts: dict[str, int] = field(
+        default_factory=lambda: {"desktop": 0, "mobile": 0}
+    )
+    pagespeed_sums: dict[str, dict[str, float]] = field(
+        default_factory=lambda: {
+            strategy: {category: 0.0 for category in PAGE_SPEED_CATEGORIES}
+            for strategy in ("desktop", "mobile")
+        }
+    )
+    pagespeed_value_counts: dict[str, dict[str, int]] = field(
+        default_factory=lambda: {
+            strategy: {category: 0 for category in PAGE_SPEED_CATEGORIES}
+            for strategy in ("desktop", "mobile")
+        }
+    )
+    pagespeed_performance_bands: dict[str, dict[str, int]] = field(
+        default_factory=lambda: {
+            strategy: {
+                "poor": 0,
+                "needs_improvement": 0,
+                "good": 0,
+            }
+            for strategy in ("desktop", "mobile")
+        }
+    )
+    analyzed_websites: int = 0
+    word_counts: dict[str, int] = field(default_factory=dict)
+    phrase_counts: dict[str, int] = field(default_factory=dict)
+
+
+def get_master_website_analytics_aggregate(
+    website_links: Iterable[tuple[UUID, UUID | None, UUID | None]],
+) -> MasterWebsiteAnalyticsAggregate:
+    aggregate = MasterWebsiteAnalyticsAggregate()
+    db = get_master_session()
+    try:
+        for link_batch in _link_batches(website_links):
+            master_ids = list(
+                dict.fromkeys(
+                    master_website_id
+                    for _, master_website_id, _ in link_batch
+                    if master_website_id is not None
+                )
+            )
+            crawl_ids = list(
+                dict.fromkeys(
+                    crawl_id
+                    for _, _, crawl_id in link_batch
+                    if crawl_id is not None
+                )
+            )
+            if not master_ids:
+                continue
+
+            crawl_dates = {
+                crawl_id: crawled_at
+                for crawl_id, crawled_at in db.execute(
+                    select(
+                        MasterWebsiteCrawl.id,
+                        MasterWebsiteCrawl.crawled_at,
+                    ).where(MasterWebsiteCrawl.id.in_(crawl_ids))
+                )
+            }
+            ratings_by_master = _ratings_by_master(db, master_ids)
+            pagespeed_by_master = _latest_pagespeed_by_master(db, master_ids)
+            hypestat_by_master = _hypestat_by_master(db, master_ids)
+            valid_corpus_links = _valid_corpus_ids(
+                db,
+                master_ids,
+                _crawl_ids_by_master(link_batch),
+                crawl_dates,
+            )
+
+            corpus_counts_by_master = _corpus_counts_by_master(
+                db,
+                {
+                    master_website_id
+                    for master_website_id, _ in valid_corpus_links
+                },
+            )
+            for _, master_website_id, crawl_id in link_batch:
+                if master_website_id is None:
+                    continue
+                rating = ratings_by_master.get(master_website_id)
+                if isinstance(rating, (int, float)) and not isinstance(rating, bool):
+                    aggregate.rating_values.append(float(rating))
+
+                if hypestat_by_master.get(master_website_id) is True:
+                    aggregate.hypestat_count += 1
+
+                pagespeed = pagespeed_by_master.get(master_website_id, {})
+                has_pagespeed = False
+                for strategy in ("desktop", "mobile"):
+                    scores = pagespeed.get(strategy)
+                    if not isinstance(scores, dict):
+                        continue
+                    has_pagespeed = True
+                    aggregate.pagespeed_counts[strategy] += 1
+                    performance = scores.get("performance")
+                    if isinstance(performance, int) and not isinstance(
+                        performance,
+                        bool,
+                    ):
+                        if performance < 50:
+                            aggregate.pagespeed_performance_bands[strategy][
+                                "poor"
+                            ] += 1
+                        elif performance < 90:
+                            aggregate.pagespeed_performance_bands[
+                                strategy
+                            ][
+                                "needs_improvement"
+                            ] += 1
+                        else:
+                            aggregate.pagespeed_performance_bands[strategy][
+                                "good"
+                            ] += 1
+                    for category in PAGE_SPEED_CATEGORIES:
+                        value = scores.get(category)
+                        if isinstance(value, int) and not isinstance(value, bool):
+                            aggregate.pagespeed_sums[strategy][category] += value
+                            aggregate.pagespeed_value_counts[strategy][
+                                category
+                            ] += 1
+                if has_pagespeed:
+                    aggregate.pagespeed_any_count += 1
+
+                corpus_counts = corpus_counts_by_master.get(
+                    master_website_id,
+                    (set(), set()),
+                )
+                if (
+                    crawl_id is not None
+                    and (master_website_id, crawl_id) in valid_corpus_links
+                ):
+                    aggregate.analyzed_websites += 1
+                    for keyword in corpus_counts[0]:
+                        aggregate.word_counts[keyword] = (
+                            aggregate.word_counts.get(keyword, 0) + 1
+                        )
+                    for keyword in corpus_counts[1]:
+                        aggregate.phrase_counts[keyword] = (
+                            aggregate.phrase_counts.get(keyword, 0) + 1
+                        )
+
+        return aggregate
+    finally:
+        db.close()
+
+
+def _link_batches(
+    website_links: Iterable[tuple[UUID, UUID | None, UUID | None]],
+) -> Iterable[list[tuple[UUID, UUID | None, UUID | None]]]:
+    batch: list[tuple[UUID, UUID | None, UUID | None]] = []
+    for link in website_links:
+        batch.append(link)
+        if len(batch) == ANALYTICS_QUERY_BATCH_SIZE:
+            yield batch
+            batch = []
+    if batch:
+        yield batch
+
+
+def _crawl_ids_by_master(
+    links: list[tuple[UUID, UUID | None, UUID | None]],
+) -> dict[UUID, set[UUID]]:
+    result: dict[UUID, set[UUID]] = defaultdict(set)
+    for _, master_website_id, crawl_id in links:
+        if master_website_id is not None and crawl_id is not None:
+            result[master_website_id].add(crawl_id)
+    return result
+
+
+def _ratings_by_master(
+    db: Session,
+    master_ids: list[UUID],
+) -> dict[UUID, float | None]:
+    latest_metrics = (
+        select(
+            MasterAhrefsMetric.master_website_id.label("master_website_id"),
+            MasterAhrefsMetric.domain_rating.label("domain_rating"),
+            func.row_number()
+            .over(
+                partition_by=MasterAhrefsMetric.master_website_id,
+                order_by=(
+                    MasterAhrefsMetric.fetched_at.desc(),
+                    MasterAhrefsMetric.id.desc(),
+                ),
+            )
+            .label("row_number"),
+        )
+        .where(MasterAhrefsMetric.master_website_id.in_(master_ids))
+        .subquery()
+    )
+    latest_rating = aliased(latest_metrics)
+    return {
+        master_website_id: rating
+        for master_website_id, rating in db.execute(
+            select(
+                MasterWebsite.id,
+                case(
+                    (
+                        latest_rating.c.domain_rating.is_not(None),
+                        latest_rating.c.domain_rating,
+                    ),
+                    else_=MasterWebsite.ahrefs_domain_rating,
+                ),
+            )
+            .outerjoin(
+                latest_rating,
+                and_(
+                    latest_rating.c.master_website_id == MasterWebsite.id,
+                    latest_rating.c.row_number == 1,
+                ),
+            )
+            .where(MasterWebsite.id.in_(master_ids))
+        )
+    }
+
+
+def _latest_pagespeed_by_master(
+    db: Session,
+    master_ids: list[UUID],
+) -> dict[UUID, dict[str, dict[str, int | None]]]:
+    ranked_scans = (
+        select(
+            MasterPageSpeedScan.master_website_id.label("master_website_id"),
+            MasterPageSpeedScan.strategy.label("strategy"),
+            MasterPageSpeedScan.performance.label("performance"),
+            MasterPageSpeedScan.accessibility.label("accessibility"),
+            MasterPageSpeedScan.best_practices.label("best_practices"),
+            MasterPageSpeedScan.seo.label("seo"),
+            func.row_number()
+            .over(
+                partition_by=(
+                    MasterPageSpeedScan.master_website_id,
+                    MasterPageSpeedScan.strategy,
+                ),
+                order_by=(
+                    MasterPageSpeedScan.scanned_at.desc(),
+                    MasterPageSpeedScan.id.desc(),
+                ),
+            )
+            .label("row_number"),
+        )
+        .where(
+            MasterPageSpeedScan.master_website_id.in_(master_ids),
+            MasterPageSpeedScan.strategy.in_(("desktop", "mobile")),
+        )
+        .subquery()
+    )
+    result: dict[UUID, dict[str, dict[str, int | None]]] = {}
+    for (
+        master_website_id,
+        strategy,
+        performance,
+        accessibility,
+        best_practices,
+        seo,
+    ) in db.execute(
+        select(
+            ranked_scans.c.master_website_id,
+            ranked_scans.c.strategy,
+            ranked_scans.c.performance,
+            ranked_scans.c.accessibility,
+            ranked_scans.c.best_practices,
+            ranked_scans.c.seo,
+        ).where(ranked_scans.c.row_number == 1)
+    ):
+        result.setdefault(master_website_id, {})[strategy] = {
+            "performance": performance,
+            "accessibility": accessibility,
+            "best-practices": best_practices,
+            "seo": seo,
+        }
+    return result
+
+
+def _hypestat_by_master(db: Session, master_ids: list[UUID]) -> dict[UUID, bool]:
+    payload_type = (
+        func.jsonb_typeof(MasterHypeStatProfile.raw_payload)
+        if db.get_bind().dialect.name == "postgresql"
+        else func.json_type(MasterHypeStatProfile.raw_payload)
+    )
+    return {
+        master_website_id: True
+        for master_website_id, in db.execute(
+            select(MasterHypeStatProfile.master_website_id).where(
+                MasterHypeStatProfile.master_website_id.in_(master_ids),
+                MasterHypeStatProfile.status == "succeeded",
+                payload_type == "object",
+            )
+        )
+    }
+
+
+def _valid_corpus_ids(
+    db: Session,
+    master_ids: list[UUID],
+    crawl_ids_by_master: dict[UUID, set[UUID]],
+    crawl_dates: dict[UUID, datetime],
+) -> set[tuple[UUID, UUID]]:
+    valid_links: set[tuple[UUID, UUID]] = set()
+    for master_website_id, algorithm_version, source_crawled_at in db.execute(
+        select(
+            MasterCorpusAnalysis.master_website_id,
+            MasterCorpusAnalysis.algorithm_version,
+            MasterCorpusAnalysis.source_crawled_at,
+        ).where(MasterCorpusAnalysis.master_website_id.in_(master_ids))
+    ):
+        if algorithm_version != 2 or source_crawled_at is None:
+            continue
+        for crawl_id in crawl_ids_by_master.get(master_website_id, set()):
+            crawled_at = crawl_dates.get(crawl_id)
+            if (
+                crawled_at is not None
+                and _utc_datetime(source_crawled_at)
+                == _utc_datetime(crawled_at)
+            ):
+                valid_links.add((master_website_id, crawl_id))
+    return valid_links
+
+
+def _corpus_counts_by_master(
+    db: Session,
+    master_ids: set[UUID],
+) -> dict[UUID, tuple[set[str], set[str]]]:
+    result: dict[UUID, tuple[set[str], set[str]]] = {}
+    if not master_ids:
+        return result
+    for master_website_id, word, is_phrase in db.execute(
+        select(
+            MasterCorpusWord.master_website_id,
+            MasterCorpusWord.word,
+            MasterCorpusWord.is_phrase,
+        )
+        .where(MasterCorpusWord.master_website_id.in_(master_ids))
+        .order_by(
+            MasterCorpusWord.master_website_id,
+            MasterCorpusWord.word,
+        )
+    ):
+        normalized = " ".join(word.casefold().split())
+        if not normalized:
+            continue
+        words, phrases = result.setdefault(
+            master_website_id,
+            (set(), set()),
+        )
+        target = phrases if is_phrase else words
+        target.add(normalized)
+    return result
 
 
 def get_master_analytics_by_ids(
