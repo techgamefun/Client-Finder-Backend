@@ -11,6 +11,7 @@ from fastapi import (
     Depends,
     HTTPException,
     Query,
+    Response,
     status,
 )
 from sqlalchemy import func, select
@@ -60,7 +61,10 @@ from app.schemas.website import (
     WebsiteServicesReplace,
     WebsiteUpdate,
 )
-from app.schemas.website_analytics import WebsiteAnalyticsResponse
+from app.schemas.website_analytics import (
+    WebsiteAnalyticsPendingResponse,
+    WebsiteAnalyticsResponse,
+)
 from app.schemas.website_crawl import (
     CrawlPageClassification,
     WebsiteCrawlResponse,
@@ -111,7 +115,9 @@ from app.services.website_registry_query import (
     get_website_registry_page,
     get_website_registry_stats,
 )
-from app.services.website_analytics import build_website_analytics
+from app.services.website_analytics_snapshots import (
+    get_website_analytics_snapshot,
+)
 from app.services.master_websites import (
     ensure_master_website_link,
     get_master_analytics_by_ids,
@@ -160,12 +166,26 @@ def _log_registry_page_errors(
     return wrapped
 
 
-@router.get("/analytics", response_model=WebsiteAnalyticsResponse)
+@router.get(
+    "/analytics",
+    response_model=WebsiteAnalyticsResponse | WebsiteAnalyticsPendingResponse,
+    responses={
+        status.HTTP_202_ACCEPTED: {
+            "model": WebsiteAnalyticsPendingResponse,
+            "description": "Analytics snapshot is being calculated.",
+        },
+    },
+)
 def read_website_analytics(
     context: CurrentContext,
     db: WebsiteSession,
-) -> WebsiteAnalyticsResponse:
-    return build_website_analytics(db, context)
+    response: Response,
+) -> WebsiteAnalyticsResponse | WebsiteAnalyticsPendingResponse:
+    result = get_website_analytics_snapshot(db, context.organization_id)
+    if isinstance(result, WebsiteAnalyticsPendingResponse):
+        response.status_code = status.HTTP_202_ACCEPTED
+        response.headers["Retry-After"] = str(result.retry_after_seconds)
+    return result
 
 
 @router.get(

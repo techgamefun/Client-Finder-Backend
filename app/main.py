@@ -1,6 +1,6 @@
-
 import asyncio
 import logging
+
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -13,6 +13,9 @@ from app.auth_middleware import authenticate_request
 from app.services.auth import validate_auth_configuration
 from app.services.website_crawl_imports import (
     run_website_crawl_import_worker,
+)
+from app.services.website_analytics_snapshots import (
+    run_website_analytics_snapshot_worker,
 )
 
 from app.api.auth import router as auth_router
@@ -48,6 +51,11 @@ except ModuleNotFoundError:  # pragma: no cover - installed via requirements.txt
     MigrationContext = None
     ScriptDirectory = None
 
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s %(message)s",
+)
 
 logger = logging.getLogger(__name__)
 PRE_CUTOVER_TENANT_REVISION = "d9e2f6a1c4b8"
@@ -129,15 +137,20 @@ async def lifespan(app: FastAPI):
             )
         logger.info("Starting tenant database migrations.")
         command.upgrade(alembic_cfg, "head")
+        logging.getLogger().setLevel(logging.INFO)
         logger.info("Tenant database migrations completed.")
 
     http_client_pool = HTTPClientPool()
     app.state.http_client_pool = http_client_pool
     pool_token = install_http_client_pool(http_client_pool)
     website_import_worker = None
+    website_analytics_worker = None
     if settings.environment != "test":
         website_import_worker = asyncio.create_task(
             run_website_crawl_import_worker(app.state.session_factory),
+        )
+        website_analytics_worker = asyncio.create_task(
+            run_website_analytics_snapshot_worker(app.state.session_factory),
         )
     try:
         yield
@@ -146,6 +159,12 @@ async def lifespan(app: FastAPI):
             website_import_worker.cancel()
             try:
                 await website_import_worker
+            except asyncio.CancelledError:
+                pass
+        if website_analytics_worker is not None:
+            website_analytics_worker.cancel()
+            try:
+                await website_analytics_worker
             except asyncio.CancelledError:
                 pass
         reset_http_client_pool(pool_token)

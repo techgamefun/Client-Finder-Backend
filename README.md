@@ -236,6 +236,12 @@ named `MASTER_WEBSITES_DB_URL`. Contacts, outreach, status, and other
 organization-specific fields remain tenant-scoped. Cross-database writes are
 not atomic; workers write master results independently of tenant job-state
 updates, so failed jobs remain retryable and the master writes are idempotent.
+The website analytics API serves an organization-scoped snapshot stored in the
+tenant database. The Agent refreshes snapshots in a background worker; the first
+request returns `202 Accepted` while a snapshot is being calculated, and
+subsequent requests return the latest snapshot while stale data is refreshed.
+Snapshots are refreshed after five minutes. Apply the tenant migration before
+starting the updated Agent.
 
 ## Local setup
 
@@ -542,20 +548,34 @@ To see the current migration revision:
 .\.venv\Scripts\python.exe -m alembic current
 ```
 
+SQLite development databases do not auto-run migrations at API startup. Apply
+schema changes before starting the API:
+
+```powershell
+.\.venv\Scripts\python.exe -m alembic upgrade head
+```
+
 ## Start the API
 
 ```powershell
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --no-access-log
 ```
 
 By default, Uvicorn listens on `http://127.0.0.1:8000`.
 
+- Each `/api/v1` request is logged with its method, path, status, duration, and
+  request ID. Handled responses return that ID in the `X-Request-ID` header.
+  4xx responses are warnings; 5xx responses and unhandled errors are errors.
 - Health check: `GET http://127.0.0.1:8000/health`
 - Interactive API documentation: `http://127.0.0.1:8000/docs`
 - Alternative API documentation: `http://127.0.0.1:8000/redoc`
 
 ### Background workers
 
+The Agent also runs a background worker that calculates and refreshes
+organization website analytics snapshots. The first request for an
+organization's analytics returns `202 Accepted`; the frontend polls until the
+snapshot is ready.
 Website crawl jobs are owned by the standalone Go worker in
 `../website-crawler-worker`. PageSpeed, keyword, Ahrefs, and HypeStat jobs are
 owned by `../background-worker`; both persist results in PostgreSQL. Campaign

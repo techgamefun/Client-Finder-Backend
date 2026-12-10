@@ -10,7 +10,7 @@ from app import models  # Registers our model classes
 config = context.config
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 # Tell Alembic which SQLAlchemy tables to compare with Neon.
 target_metadata = Base.metadata

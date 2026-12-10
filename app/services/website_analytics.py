@@ -24,8 +24,7 @@ from app.schemas.website_analytics import (
 )
 from app.tenant_context import TenantContext
 from app.services.master_websites import (
-    get_master_analytics_by_ids,
-    get_master_crawls_by_ids,
+    get_master_website_analytics_summary,
 )
 
 
@@ -44,6 +43,7 @@ DOMAIN_RATING_BANDS = (
 )
 CORPUS_ANALYSIS_VERSION = 2
 TOP_KEYWORD_COUNT = 10
+WebsiteAnalyticsSite = tuple[UUID, UUID | None, UUID | None]
 
 
 def build_website_analytics(
@@ -91,18 +91,19 @@ def build_website_analytics(
         Website.discovery_provider,
         Website.discovery_source,
     )
-    websites = db.scalars(
-        select(Website).where(website_scope).order_by(Website.domain),
-    ).all()
-    master_analytics = get_master_analytics_by_ids(
-        website.master_website_id
-        for website in websites
-        if website.master_website_id is not None
-    )
-    master_crawls = get_master_crawls_by_ids(
-        website.crawl_id
-        for website in websites
-        if website.crawl_id is not None
+    websites: list[WebsiteAnalyticsSite] = [
+        (row.id, row.master_website_id, row.crawl_id)
+        for row in db.execute(
+            select(
+                Website.id,
+                Website.master_website_id,
+                Website.crawl_id,
+            ).where(website_scope)
+        )
+    ]
+    master_analytics, master_crawls = get_master_website_analytics_summary(
+        (master_website_id, crawl_id)
+        for _, master_website_id, crawl_id in websites
     )
     rating_values = []
     latest_scans_by_strategy: dict[str, list[dict[str, Any]]] = {
@@ -111,10 +112,10 @@ def build_website_analytics(
     }
     pagespeed_website_ids: set[UUID] = set()
     hypestat_count = 0
-    for website in websites:
+    for website_id, master_website_id, _ in websites:
         analytics = (
-            master_analytics.get(website.master_website_id, {})
-            if website.master_website_id is not None
+            master_analytics.get(master_website_id, {})
+            if master_website_id is not None
             else {}
         )
         ahrefs = analytics.get("ahrefs")
@@ -136,7 +137,7 @@ def build_website_analytics(
             scores = scan.get("category_scores") if isinstance(scan, dict) else None
             if isinstance(scores, dict):
                 latest_scans_by_strategy[strategy].append(scores)
-                pagespeed_website_ids.add(website.id)
+                pagespeed_website_ids.add(website_id)
     rating_distribution = [
         WebsiteAnalyticsBreakdown(
             key=label,
@@ -205,7 +206,7 @@ def build_website_analytics(
 
 
 def _content_keyword_analytics(
-    websites: list[Website],
+    websites: list[WebsiteAnalyticsSite],
     master_analytics: dict[UUID, dict[str, object]],
     master_crawls: dict[UUID, dict[str, object]],
     *,
@@ -214,11 +215,11 @@ def _content_keyword_analytics(
     word_counts: dict[str, int] = {}
     phrase_counts: dict[str, int] = {}
     analyzed_websites = 0
-    for website in websites:
-        if website.crawl_id is None or website.master_website_id is None:
+    for _, master_website_id, crawl_id in websites:
+        if crawl_id is None or master_website_id is None:
             continue
-        crawl = master_crawls.get(website.crawl_id)
-        analytics = master_analytics.get(website.master_website_id, {})
+        crawl = master_crawls.get(crawl_id)
+        analytics = master_analytics.get(master_website_id, {})
         corpus = analytics.get("corpus")
         if not isinstance(crawl, dict) or not isinstance(corpus, dict):
             continue
@@ -303,7 +304,7 @@ def _discovery_keyword_analytics(
             SearchKeyword.organization_id == organization_id,
             Website.organization_id == organization_id,
         )
-    )
+    ).yield_per(1_000)
     query_data: dict[str, dict[str, Any]] = {}
     linked_website_ids: set[Any] = set()
     for row in rows:

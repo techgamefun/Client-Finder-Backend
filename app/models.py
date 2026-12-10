@@ -1403,6 +1403,28 @@ class WebsiteClassificationJob(TenantOwnedMixin, Base):
     )
 
 
+class WebsiteAnalyticsSnapshot(Base):
+    __tablename__ = "website_analytics_snapshots"
+
+    organization_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    payload: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    generated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+    )
+    refresh_requested_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+    )
+
+
 class WebsiteGroup(TenantOwnedMixin, Base):
     __tablename__ = "website_groups"
 

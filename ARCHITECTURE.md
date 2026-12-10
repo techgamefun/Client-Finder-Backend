@@ -106,6 +106,10 @@ app/main.py                 FastAPI app, router registration, health check
   detected crawl category, page type, site topic, and an optional crawl link.
   Listing sites are identified by `page_type="business_listing"`; discovery
   saves them to the registry without associating them with companies.
+- `WebsiteAnalyticsSnapshot` stores the latest precomputed analytics response
+  per organization. The API serves cached snapshots while an Agent background
+  worker refreshes stale data; first-time requests receive a pending response
+  rather than calculating all portfolio analytics inline.
 - `app/services/website_registry.py` centralizes website upserts and maps
   crawler categories to page types and listing discovery metadata.
 - `app/schemas/` keeps API payload validation separate from ORM entities.

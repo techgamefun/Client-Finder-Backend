@@ -23,6 +23,9 @@ from app.master_models import (
 from app.models import Website
 
 
+ANALYTICS_QUERY_BATCH_SIZE = 10_000
+
+
 def get_master_analytics_by_ids(
     master_website_ids: Iterable[UUID],
 ) -> dict[UUID, dict[str, object]]:
@@ -167,6 +170,242 @@ def get_master_analytics_by_ids(
         return result
     finally:
         db.close()
+
+
+def get_master_website_analytics_summary(
+    website_links: Iterable[tuple[UUID | None, UUID | None]],
+) -> tuple[
+    dict[UUID, dict[str, object]],
+    dict[UUID, dict[str, object]],
+]:
+    links = {
+        (master_website_id, crawl_id)
+        for master_website_id, crawl_id in website_links
+        if master_website_id is not None
+    }
+    master_website_ids = sorted(
+        {master_website_id for master_website_id, _ in links},
+        key=str,
+    )
+    crawl_ids = sorted(
+        {crawl_id for _, crawl_id in links if crawl_id is not None},
+        key=str,
+    )
+    if not master_website_ids and not crawl_ids:
+        return {}, {}
+
+    db = get_master_session()
+    try:
+        analytics: dict[UUID, dict[str, object]] = {}
+        crawls: dict[UUID, dict[str, object]] = {}
+
+        for crawl_batch in _batches(crawl_ids):
+            for crawl_id, crawled_at in db.execute(
+                select(
+                    MasterWebsiteCrawl.id,
+                    MasterWebsiteCrawl.crawled_at,
+                ).where(MasterWebsiteCrawl.id.in_(crawl_batch))
+            ):
+                crawls[crawl_id] = {"crawled_at": _iso(crawled_at)}
+
+        crawl_dates_by_website: dict[UUID, set[datetime]] = defaultdict(set)
+        for master_website_id, crawl_id in links:
+            if crawl_id is None:
+                continue
+            crawled_at = crawls.get(crawl_id, {}).get("crawled_at")
+            if isinstance(crawled_at, str):
+                parsed_crawled_at = _datetime(crawled_at)
+                if parsed_crawled_at is not None:
+                    crawl_dates_by_website[master_website_id].add(
+                        _utc_datetime(parsed_crawled_at),
+                    )
+
+        for website_batch in _batches(master_website_ids):
+            for master_website_id, rating in db.execute(
+                select(
+                    MasterWebsite.id,
+                    MasterWebsite.ahrefs_domain_rating,
+                ).where(MasterWebsite.id.in_(website_batch))
+            ):
+                analytics[master_website_id] = {
+                    "site": {"ahrefs_domain_rating": rating},
+                }
+
+            ranked_scans = (
+                select(
+                    MasterPageSpeedScan.master_website_id.label(
+                        "master_website_id",
+                    ),
+                    MasterPageSpeedScan.strategy.label("strategy"),
+                    MasterPageSpeedScan.performance.label("performance"),
+                    MasterPageSpeedScan.accessibility.label("accessibility"),
+                    MasterPageSpeedScan.best_practices.label("best_practices"),
+                    MasterPageSpeedScan.seo.label("seo"),
+                    func.row_number()
+                    .over(
+                        partition_by=(
+                            MasterPageSpeedScan.master_website_id,
+                            MasterPageSpeedScan.strategy,
+                        ),
+                        order_by=(
+                            MasterPageSpeedScan.scanned_at.desc(),
+                            MasterPageSpeedScan.id.desc(),
+                        ),
+                    )
+                    .label("row_number"),
+                )
+                .where(
+                    MasterPageSpeedScan.master_website_id.in_(website_batch),
+                    MasterPageSpeedScan.strategy.in_(("desktop", "mobile")),
+                )
+                .subquery()
+            )
+            for (
+                master_website_id,
+                strategy,
+                performance,
+                accessibility,
+                best_practices,
+                seo,
+            ) in db.execute(
+                select(
+                    ranked_scans.c.master_website_id,
+                    ranked_scans.c.strategy,
+                    ranked_scans.c.performance,
+                    ranked_scans.c.accessibility,
+                    ranked_scans.c.best_practices,
+                    ranked_scans.c.seo,
+                ).where(ranked_scans.c.row_number == 1)
+            ):
+                analytics.setdefault(master_website_id, {})[
+                    f"pagespeed_{strategy}"
+                ] = {
+                    "category_scores": {
+                        "performance": performance,
+                        "accessibility": accessibility,
+                        "best-practices": best_practices,
+                        "seo": seo,
+                    },
+                }
+
+            profile_payload_type = (
+                func.jsonb_typeof(MasterHypeStatProfile.raw_payload)
+                if db.get_bind().dialect.name == "postgresql"
+                else func.json_type(MasterHypeStatProfile.raw_payload)
+            )
+            for master_website_id, profile_status, payload_type in db.execute(
+                select(
+                    MasterHypeStatProfile.master_website_id,
+                    MasterHypeStatProfile.status,
+                    profile_payload_type,
+                ).where(
+                    MasterHypeStatProfile.master_website_id.in_(website_batch),
+                )
+            ):
+                analytics.setdefault(master_website_id, {})["hypestat"] = {
+                    "status": profile_status,
+                    "payload": {} if payload_type == "object" else None,
+                }
+
+            ranked_metrics = (
+                select(
+                    MasterAhrefsMetric.master_website_id.label(
+                        "master_website_id",
+                    ),
+                    MasterAhrefsMetric.domain_rating.label("domain_rating"),
+                    func.row_number()
+                    .over(
+                        partition_by=MasterAhrefsMetric.master_website_id,
+                        order_by=(
+                            MasterAhrefsMetric.fetched_at.desc(),
+                            MasterAhrefsMetric.id.desc(),
+                        ),
+                    )
+                    .label("row_number"),
+                )
+                .where(
+                    MasterAhrefsMetric.master_website_id.in_(website_batch),
+                )
+                .subquery()
+            )
+            for master_website_id, domain_rating in db.execute(
+                select(
+                    ranked_metrics.c.master_website_id,
+                    ranked_metrics.c.domain_rating,
+                ).where(ranked_metrics.c.row_number == 1)
+            ):
+                analytics.setdefault(master_website_id, {})["ahrefs"] = {
+                    "domain_rating": domain_rating,
+                }
+
+            for (
+                master_website_id,
+                algorithm_version,
+                source_crawled_at,
+                computed_at,
+            ) in db.execute(
+                select(
+                    MasterCorpusAnalysis.master_website_id,
+                    MasterCorpusAnalysis.algorithm_version,
+                    MasterCorpusAnalysis.source_crawled_at,
+                    MasterCorpusAnalysis.computed_at,
+                ).where(
+                    MasterCorpusAnalysis.master_website_id.in_(website_batch),
+                )
+            ):
+                if (
+                    algorithm_version != 2
+                    or source_crawled_at is None
+                    or _utc_datetime(source_crawled_at)
+                    not in crawl_dates_by_website.get(master_website_id, set())
+                ):
+                    continue
+                analytics.setdefault(master_website_id, {})["corpus"] = {
+                    "words": [],
+                    "algorithm_version": algorithm_version,
+                    "source_crawled_at": _iso(source_crawled_at),
+                    "computed_at": _iso(computed_at),
+                }
+
+            corpus_ids = [
+                master_website_id
+                for master_website_id in website_batch
+                if "corpus" in analytics.get(master_website_id, {})
+            ]
+            if corpus_ids:
+                for master_website_id, word, score, is_phrase in db.execute(
+                    select(
+                        MasterCorpusWord.master_website_id,
+                        MasterCorpusWord.word,
+                        MasterCorpusWord.score,
+                        MasterCorpusWord.is_phrase,
+                    )
+                    .where(MasterCorpusWord.master_website_id.in_(corpus_ids))
+                    .order_by(
+                        MasterCorpusWord.master_website_id,
+                        MasterCorpusWord.word,
+                    )
+                ).yield_per(1_000):
+                    corpus = analytics[master_website_id]["corpus"]
+                    if isinstance(corpus, dict):
+                        words = corpus["words"]
+                        if isinstance(words, list):
+                            words.append(
+                                {
+                                    "word": word,
+                                    "score": score,
+                                    "is_phrase": is_phrase,
+                                },
+                            )
+
+        return analytics, crawls
+    finally:
+        db.close()
+
+
+def _batches(values: list[UUID]) -> Iterable[list[UUID]]:
+    for offset in range(0, len(values), ANALYTICS_QUERY_BATCH_SIZE):
+        yield values[offset : offset + ANALYTICS_QUERY_BATCH_SIZE]
 
 
 def get_master_corpus_data_by_ids(
@@ -1106,6 +1345,12 @@ def _datetime(value: object) -> datetime | None:
     if isinstance(value, str) and value.strip():
         return datetime.fromisoformat(value.replace("Z", "+00:00"))
     return None
+
+
+def _utc_datetime(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
 
 
 def _iso(value: datetime | None) -> str | None:

@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel
 
@@ -59,6 +60,7 @@ class WebsiteDiscoveryKeywordAnalytics(BaseModel):
 
 
 class WebsiteAnalyticsResponse(BaseModel):
+    status: Literal["ready"] = "ready"
     generated_at: datetime
     total_websites: int
     crawled_websites: int
@@ -73,3 +75,8 @@ class WebsiteAnalyticsResponse(BaseModel):
     pagespeed_mobile: WebsiteAnalyticsPageSpeedDevice
     content_keywords: WebsiteContentKeywordAnalytics
     discovery_keywords: WebsiteDiscoveryKeywordAnalytics
+
+
+class WebsiteAnalyticsPendingResponse(BaseModel):
+    status: Literal["pending"] = "pending"
+    retry_after_seconds: int = 3

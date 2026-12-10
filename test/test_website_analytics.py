@@ -13,10 +13,18 @@ from app.master_models import (
     MasterCorpusWord,
     MasterWebsite,
 )
-from app.models import SearchKeyword, Website
+from app.models import SearchKeyword, Website, WebsiteAnalyticsSnapshot
+from app.services import master_websites
+from app.services.website_analytics_snapshots import (
+    process_next_website_analytics_refresh,
+)
 
 
-def test_website_analytics_aggregates_all_sites_and_latest_pagespeed(client):
+def test_website_analytics_aggregates_all_sites_and_latest_pagespeed(
+    client,
+    monkeypatch,
+):
+    monkeypatch.setattr(master_websites, "ANALYTICS_QUERY_BATCH_SIZE", 1)
     now = datetime.now(timezone.utc)
     with TestingSessionLocal() as db:
         crawl = WebsiteCrawl(
@@ -133,10 +141,19 @@ def test_website_analytics_aggregates_all_sites_and_latest_pagespeed(client):
         master_db.get(MasterWebsite, uncrawled_master_id).ahrefs_domain_rating = 30
         master_db.commit()
 
-    response = client.get("/api/v1/websites/analytics")
+    pending = client.get("/api/v1/websites/analytics")
+    assert pending.status_code == 202
+    assert pending.headers["retry-after"] == "3"
+    assert pending.json() == {
+        "status": "pending",
+        "retry_after_seconds": 3,
+    }
+    assert process_next_website_analytics_refresh(TestingSessionLocal)
 
+    response = client.get("/api/v1/websites/analytics")
     assert response.status_code == 200
     data = response.json()
+    assert data["status"] == "ready"
     assert data["total_websites"] == 2
     assert data["crawled_websites"] == 1
     assert data["crawled_percentage"] == 50.0
@@ -237,11 +254,45 @@ def test_website_analytics_excludes_corpus_terms_from_older_crawl(client):
         )
         db.commit()
 
-    response = client.get("/api/v1/websites/analytics")
+    pending = client.get("/api/v1/websites/analytics")
+    assert pending.status_code == 202
+    assert process_next_website_analytics_refresh(TestingSessionLocal)
 
+    response = client.get("/api/v1/websites/analytics")
     assert response.status_code == 200
     content_keywords = response.json()["content_keywords"]
     assert content_keywords["analyzed_websites"] == 0
     assert content_keywords["crawled_websites"] == 1
     assert content_keywords["unique_words"] == 0
     assert content_keywords["top_words"] == []
+
+
+def test_stale_website_analytics_snapshot_is_served_while_refreshing(client):
+    pending = client.get("/api/v1/websites/analytics")
+    assert pending.status_code == 202
+    assert process_next_website_analytics_refresh(TestingSessionLocal)
+
+    stale_generated_at = datetime.now(timezone.utc) - timedelta(minutes=6)
+    with TestingSessionLocal() as db:
+        snapshot = db.query(WebsiteAnalyticsSnapshot).one()
+        snapshot.generated_at = stale_generated_at
+        snapshot.refresh_requested_at = stale_generated_at
+        snapshot.payload = {
+            **snapshot.payload,
+            "generated_at": stale_generated_at.isoformat(),
+        }
+        db.commit()
+
+    stale_response = client.get("/api/v1/websites/analytics")
+    assert stale_response.status_code == 200
+    assert datetime.fromisoformat(
+        stale_response.json()["generated_at"].replace("Z", "+00:00"),
+    ) == stale_generated_at
+    assert process_next_website_analytics_refresh(TestingSessionLocal)
+
+    refreshed_response = client.get("/api/v1/websites/analytics")
+    assert refreshed_response.status_code == 200
+    assert (
+        datetime.fromisoformat(refreshed_response.json()["generated_at"])
+        > stale_generated_at
+    )
