@@ -2,7 +2,7 @@ from app.master_models._base import *
 
 
 class MasterWebsite(MasterBase):
-    __tablename__ = "master_websites"
+    __tablename__ = "websites"
 
     id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True),
@@ -41,12 +41,12 @@ class MasterWebsite(MasterBase):
 
 
 class MasterWebsiteCrawl(MasterBase):
-    __tablename__ = "master_website_crawls"
+    __tablename__ = "website_crawls"
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
     master_website_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("master_websites.id", ondelete="CASCADE"),
+        ForeignKey("websites.id", ondelete="CASCADE"),
         nullable=False,
         index=True,
     )

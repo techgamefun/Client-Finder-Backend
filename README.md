@@ -93,8 +93,8 @@ until that website is re-crawled. `GET /api/v1/websites/corpus-words` returns
 saved results and queues any stale or missing analyses without waiting for the
 crawler service. The Jobs page's **Keywords** tab shows status and errors and
 allows failed analyses to be retried. The Go background worker calculates
-keywords and stores them in the master database's `master_corpus_analyses` and
-`master_corpus_words` tables; keyword analysis no longer calls the crawler.
+keywords and stores them in the master database's `corpus_analyses` and
+`corpus_words` tables; keyword analysis no longer calls the crawler.
 Single and bulk website reclassification are also queued durably. The separate
 Go `classification-worker` project reads saved crawl data from B2 and updates
 the website classification fields; monitor or retry these jobs in the Jobs
@@ -102,7 +102,7 @@ page's **Classification** tab. The `website-crawler-worker` processes queued
 crawls in-process.
 When **Save websites** is used, the Agent also requests full HypeStat profiles
 directly from the HypeStat API.
-The provider response is retained in `master_hypestat_profiles.raw_payload`,
+The provider response is retained in `hypestat_profiles.raw_payload`,
 with summary fields stored alongside it, and displayed on the website detail
 page. Successful profiles are reused on later saves;
 queued or failed lookups can be retried by saving the website again or using

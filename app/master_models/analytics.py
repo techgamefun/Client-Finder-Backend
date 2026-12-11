@@ -2,12 +2,12 @@ from app.master_models._base import *
 
 
 class MasterPageSpeedScan(MasterBase):
-    __tablename__ = "master_pagespeed_scans"
+    __tablename__ = "pagespeed_scans"
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
     master_website_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("master_websites.id", ondelete="CASCADE"),
+        ForeignKey("websites.id", ondelete="CASCADE"),
         nullable=False,
         index=True,
     )
@@ -24,11 +24,11 @@ class MasterPageSpeedScan(MasterBase):
 
 
 class MasterHypeStatProfile(MasterBase):
-    __tablename__ = "master_hypestat_profiles"
+    __tablename__ = "hypestat_profiles"
 
     master_website_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("master_websites.id", ondelete="CASCADE"),
+        ForeignKey("websites.id", ondelete="CASCADE"),
         primary_key=True,
     )
     status: Mapped[str] = mapped_column(String(24), nullable=False)
@@ -53,7 +53,7 @@ class MasterHypeStatProfile(MasterBase):
 
 
 class MasterAhrefsMetric(MasterBase):
-    __tablename__ = "master_ahrefs_metrics"
+    __tablename__ = "ahrefs_metrics"
 
     id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True),
@@ -62,7 +62,7 @@ class MasterAhrefsMetric(MasterBase):
     )
     master_website_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("master_websites.id", ondelete="CASCADE"),
+        ForeignKey("websites.id", ondelete="CASCADE"),
         nullable=False,
         index=True,
     )

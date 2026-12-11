@@ -29,7 +29,7 @@ from conftest import (
 
 
 def test_master_catalog_does_not_store_tenant_website_services():
-    assert "master_website_services" not in MasterBase.metadata.tables
+    assert "website_services" not in MasterBase.metadata.tables
 
 
 def test_master_database_queries_are_added_to_request_metrics(monkeypatch):

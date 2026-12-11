@@ -2,11 +2,11 @@ from app.master_models._base import *
 
 
 class MasterCorpusAnalysis(MasterBase):
-    __tablename__ = "master_corpus_analyses"
+    __tablename__ = "corpus_analyses"
 
     master_website_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("master_websites.id", ondelete="CASCADE"),
+        ForeignKey("websites.id", ondelete="CASCADE"),
         primary_key=True,
     )
     algorithm_version: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -20,11 +20,11 @@ class MasterCorpusAnalysis(MasterBase):
 
 
 class MasterCorpusWord(MasterBase):
-    __tablename__ = "master_corpus_words"
+    __tablename__ = "corpus_words"
 
     master_website_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("master_corpus_analyses.master_website_id", ondelete="CASCADE"),
+        ForeignKey("corpus_analyses.master_website_id", ondelete="CASCADE"),
         primary_key=True,
     )
     word: Mapped[str] = mapped_column(String(255), primary_key=True)
