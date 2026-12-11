@@ -339,6 +339,19 @@ class WebsiteAnalyticsIndex(Base):
     latest_crawled_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True)
     )
+    corpus_words: Mapped[list[Any]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"),
+        nullable=False,
+        default=list,
+        server_default="[]",
+    )
+    corpus_algorithm_version: Mapped[int | None] = mapped_column(Integer)
+    corpus_source_crawled_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    corpus_computed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
     pagespeed_desktop_performance: Mapped[int | None] = mapped_column(Integer)
     pagespeed_desktop_accessibility: Mapped[int | None] = mapped_column(Integer)
     pagespeed_desktop_best_practices: Mapped[int | None] = mapped_column(Integer)

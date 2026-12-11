@@ -4,10 +4,14 @@ from sqlalchemy import select
 
 from app.models import (
     Website,
+    WebsiteAnalyticsIndex,
     WebsiteCorpusAnalysisJob,
 )
 from app.master_models import MasterCorpusAnalysis, MasterCorpusWord
 from app.services.websites.master_websites import get_or_create_master_website
+from app.services.websites.website_analytics_index import (
+    sync_website_analytics_indexes,
+)
 from conftest import (
     TestingSessionLocal,
     WebsiteCrawl,
@@ -115,6 +119,16 @@ def test_corpus_words_endpoint_queues_stale_sites_without_analyzing(
     assert queue_result["total_count"] == 1
     assert queue_result["status_counts"] == {"queued": 1}
 
+    registry_response = client.get("/api/v1/websites/registry-page")
+    assert registry_response.status_code == 200
+    registry_item = next(
+        item
+        for item in registry_response.json()["items"]
+        if item["id"] == str(visible_id)
+    )
+    assert registry_item["corpus_status"] == "pending"
+    assert registry_item["corpus_words"] == []
+
 
 def test_corpus_analysis_jobs_search_status_and_pagination(client):
     crawled_at = datetime(2026, 11, 14, tzinfo=timezone.utc)
@@ -188,7 +202,10 @@ def test_corpus_words_endpoint_reads_current_shared_master_analysis(client):
             },
         )
         website_id = website.id
+        master_website_id = website.master_website_id
         db.commit()
+
+    sync_website_analytics_indexes([master_website_id])
 
     response = client.get(
         "/api/v1/websites/corpus-words",
@@ -214,6 +231,40 @@ def test_corpus_words_endpoint_reads_current_shared_master_analysis(client):
     assert result["pending_website_ids"] == []
     with TestingSessionLocal() as db:
         assert db.scalars(select(WebsiteCorpusAnalysisJob)).all() == []
+
+    registry_response = client.get("/api/v1/websites/registry-page")
+    assert registry_response.status_code == 200
+    registry_item = next(
+        item
+        for item in registry_response.json()["items"]
+        if item["id"] == str(website_id)
+    )
+    assert registry_item["corpus_status"] == "ready"
+    assert registry_item["corpus_words"] == [
+        {
+            "word": "consulting",
+            "score": 1.5,
+            "is_phrase": False,
+        }
+    ]
+    assert registry_item["corpus_computed_at"] == (
+        crawled_at.isoformat().replace("+00:00", "Z")
+    )
+    with TestingSessionLocal() as db:
+        index = db.get(WebsiteAnalyticsIndex, website_id)
+        assert index is not None
+        assert index.corpus_words == [
+            {
+                "word": "consulting",
+                "score": 1.5,
+                "is_phrase": False,
+            }
+        ]
+        assert index.corpus_algorithm_version == 2
+        assert index.corpus_source_crawled_at == crawled_at.replace(
+            tzinfo=None
+        )
+        assert index.corpus_computed_at == crawled_at.replace(tzinfo=None)
 
 
 def test_corpus_words_endpoint_returns_saved_analysis(client):

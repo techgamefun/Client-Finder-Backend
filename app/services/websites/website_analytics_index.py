@@ -12,6 +12,8 @@ from app.database import SessionLocal
 from app.master_database import get_master_session
 from app.master_models import (
     MasterAhrefsMetric,
+    MasterCorpusAnalysis,
+    MasterCorpusWord,
     MasterHypeStatProfile,
     MasterPageSpeedScan,
     MasterWebsiteCrawl,
@@ -177,11 +179,37 @@ def get_website_analytics_index_values(
             row.master_website_id: row.crawled_at
             for row in _latest_rows(db, MasterWebsiteCrawl, ids)
         }
+        corpus_analyses = {
+            analysis.master_website_id: analysis
+            for analysis in db.scalars(
+                select(MasterCorpusAnalysis).where(
+                    MasterCorpusAnalysis.master_website_id.in_(ids)
+                )
+            )
+        }
+        corpus_words: dict[UUID, list[dict[str, Any]]] = {}
+        for word in db.scalars(
+            select(MasterCorpusWord)
+            .where(MasterCorpusWord.master_website_id.in_(corpus_analyses))
+            .order_by(
+                MasterCorpusWord.master_website_id,
+                MasterCorpusWord.score.desc(),
+                MasterCorpusWord.word,
+            )
+        ):
+            corpus_words.setdefault(word.master_website_id, []).append(
+                {
+                    "word": word.word,
+                    "score": word.score,
+                    "is_phrase": word.is_phrase,
+                }
+            )
         result: dict[UUID, dict[str, Any]] = {}
         for master_id in ids:
             profile = profiles.get(master_id)
             hypestat = _hypestat_values(profile)
             website = websites.get(master_id)
+            corpus = corpus_analyses.get(master_id)
             desktop = pagespeed_by_key.get((master_id, "desktop"))
             mobile = pagespeed_by_key.get((master_id, "mobile"))
             result[master_id] = {
@@ -192,6 +220,14 @@ def get_website_analytics_index_values(
                     else website.ahrefs_domain_rating if website else None
                 ),
                 "latest_crawled_at": latest_crawls.get(master_id),
+                "corpus_words": corpus_words.get(master_id, []),
+                "corpus_algorithm_version": (
+                    corpus.algorithm_version if corpus else None
+                ),
+                "corpus_source_crawled_at": (
+                    corpus.source_crawled_at if corpus else None
+                ),
+                "corpus_computed_at": corpus.computed_at if corpus else None,
                 "pagespeed_desktop_performance": (
                     desktop.performance if desktop else None
                 ),

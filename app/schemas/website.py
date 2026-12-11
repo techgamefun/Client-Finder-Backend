@@ -152,6 +152,14 @@ class WebsiteResponse(BaseModel):
         WebsiteHypeStatCountryDomains
     ] = Field(default_factory=list)
     hypestat_audience_countries: list[str] = Field(default_factory=list)
+    corpus_words: list["WebsiteCorpusWordStat"] = Field(default_factory=list)
+    corpus_status: Literal[
+        "ready",
+        "pending",
+        "failed",
+        "unavailable",
+    ] = "unavailable"
+    corpus_computed_at: datetime | None = None
 
 
 class WebsiteRegistryPageResponse(BaseModel):

@@ -1,4 +1,5 @@
 import logging
+from datetime import datetime, timezone
 from decimal import Decimal
 from functools import wraps
 from time import perf_counter
@@ -23,6 +24,7 @@ from app.models import (
     Contact,
     ServiceType,
     Website,
+    WebsiteAnalyticsIndex,
     WebsiteCrawlJob,
     WebsiteGroup,
     WebsiteService,
@@ -31,6 +33,7 @@ from app.schemas.job_queue import BatchJobRetryRequest, BatchJobRetryResponse
 from app.schemas.job_queue import QueueJobsPageResponse
 from app.schemas.pagespeed import PageSpeedScanSummary
 from app.schemas.website import (
+    WebsiteCorpusAnalysisResponse,
     WebsiteCorpusWordsResponse,
     WebsiteCorpusAnalysisJobResponse,
     WebsiteCrawlJobHistoryResponse,
@@ -417,6 +420,7 @@ def update_website_group_members(
 def list_website_registry_page(
     context: CurrentContext,
     db: WebsiteSession,
+    background_tasks: BackgroundTasks,
     limit: int = Query(default=25, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     cursor: Annotated[str | None, Query(max_length=500)] = None,
@@ -629,6 +633,31 @@ def list_website_registry_page(
         if context.is_platform_admin
         else {}
     )
+    corpus_response, corpus_job_ids = get_website_corpus_words_and_queue(
+        db,
+        [website.id for website in websites],
+    )
+    if corpus_job_ids:
+        background_tasks.add_task(
+            enqueue_website_corpus_analysis_jobs,
+            corpus_job_ids,
+        )
+    corpus_by_website = {
+        analysis.website_id: analysis
+        for analysis in corpus_response.websites
+    }
+    pending_corpus_ids = set(corpus_response.pending_website_ids)
+    failed_corpus_ids = set(corpus_response.failed_website_ids)
+    analytics_indexes = {
+        index.website_id: index
+        for index in db.scalars(
+            select(WebsiteAnalyticsIndex).where(
+                WebsiteAnalyticsIndex.website_id.in_(
+                    [website.id for website in websites]
+                )
+            )
+        )
+    }
     outreach_senders = get_latest_outreach_sender_emails(db, websites)
     master_website_ids = [
         website.master_website_id
@@ -659,6 +688,23 @@ def list_website_registry_page(
                 )
                 if website.master_website_id is not None
                 else {},
+                corpus_analysis=corpus_by_website.get(website.id),
+                corpus_index=analytics_indexes.get(website.id),
+                corpus_status=(
+                    "ready"
+                    if website.id in corpus_by_website
+                    or (
+                        website.id in analytics_indexes
+                        and _current_index_corpus(
+                            analytics_indexes[website.id],
+                        )
+                    )
+                    else "failed"
+                    if website.id in failed_corpus_ids
+                    else "pending"
+                    if website.id in pending_corpus_ids
+                    else "unavailable"
+                ),
             )
             for website in websites
         ],
@@ -1486,6 +1532,14 @@ def _website_response(
     include_created_by: bool = True,
     include_job_status: bool = True,
     master_analytics_data: dict[str, object] | None = None,
+    corpus_analysis: WebsiteCorpusAnalysisResponse | None = None,
+    corpus_index: WebsiteAnalyticsIndex | None = None,
+    corpus_status: Literal[
+        "ready",
+        "pending",
+        "failed",
+        "unavailable",
+    ] = "unavailable",
 ) -> WebsiteResponse:
     master_data = master_analytics_data or {}
     master_site = master_data.get("site")
@@ -1553,6 +1607,14 @@ def _website_response(
     master_ahrefs_fetched_at = master_ahrefs.get("fetched_at") or master_site.get(
         "ahrefs_domain_rating_fetched_at",
     )
+    corpus_words = []
+    corpus_computed_at = None
+    if corpus_index is not None and _current_index_corpus(corpus_index):
+        corpus_words = corpus_index.corpus_words
+        corpus_computed_at = _as_utc(corpus_index.corpus_computed_at)
+    elif corpus_analysis is not None:
+        corpus_words = corpus_analysis.words
+        corpus_computed_at = corpus_analysis.computed_at
     return WebsiteResponse(
         id=website.id,
         website_url=website.website_url,
@@ -1630,7 +1692,31 @@ def _website_response(
         ),
         pagespeed_desktop=master_desktop,
         pagespeed_mobile=master_mobile,
+        corpus_words=corpus_words,
+        corpus_status=corpus_status,
+        corpus_computed_at=corpus_computed_at,
         **hypestat_summary,
+    )
+
+
+def _current_index_corpus(index: WebsiteAnalyticsIndex) -> bool:
+    if (
+        index.corpus_algorithm_version != 2
+        or index.corpus_source_crawled_at is None
+        or index.latest_crawled_at is None
+        or index.corpus_computed_at is None
+    ):
+        return False
+    return _as_utc(index.corpus_source_crawled_at) == _as_utc(
+        index.latest_crawled_at
+    )
+
+
+def _as_utc(value: datetime) -> datetime:
+    return (
+        value.replace(tzinfo=timezone.utc)
+        if value.tzinfo is None
+        else value.astimezone(timezone.utc)
     )
 
 

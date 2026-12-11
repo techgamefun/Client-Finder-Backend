@@ -95,6 +95,9 @@ crawler service. The Jobs page's **Keywords** tab shows status and errors and
 allows failed analyses to be retried. The Go background worker calculates
 keywords and stores them in the master database's `corpus_analyses` and
 `corpus_words` tables; keyword analysis no longer calls the crawler.
+The worker mirrors the current corpus into the tenant
+`website_analytics_indexes` read model so `/websites/registry-page` can return
+keywords with the website list in one request.
 Single and bulk website reclassification are also queued durably. The separate
 Go `classification-worker` project reads saved crawl data from B2 and updates
 the website classification fields; monitor or retry these jobs in the Jobs
