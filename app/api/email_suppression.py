@@ -17,7 +17,7 @@ from app.schemas.email_suppression import (
     UnsubscribeRequest,
     UnsubscribeResponse,
 )
-from app.services.email_suppression import (
+from app.services.email.email_suppression import (
     add_suppression,
     unsubscribe_email,
     verify_unsubscribe_token,

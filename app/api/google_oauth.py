@@ -12,8 +12,8 @@ from app.api.gmail_oauth_cookie import (
     gmail_oauth_cookie_security,
 )
 from app.config import settings
-from app.services.gmail import validate_gmail_token_encryption_configuration
-from app.services.gmail_oauth import create_google_authorization_url
+from app.services.email.gmail import validate_gmail_token_encryption_configuration
+from app.services.email.gmail_oauth import create_google_authorization_url
 from app.tenant_context import TenantContext
 
 

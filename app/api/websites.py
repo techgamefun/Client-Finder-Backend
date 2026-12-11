@@ -69,26 +69,26 @@ from app.schemas.website_crawl import (
     CrawlPageClassification,
     WebsiteCrawlResponse,
 )
-from app.services.website_corpus_words import (
+from app.services.websites.website_corpus_words import (
     get_website_corpus_words_and_queue,
 )
-from app.services.website_corpus_jobs import (
+from app.services.websites.website_corpus_jobs import (
     enqueue_website_corpus_analysis_jobs,
     list_website_corpus_analysis_jobs,
     retry_failed_website_corpus_analysis_jobs,
     retry_website_corpus_analysis_job,
 )
-from app.services.website_hypestat_jobs import (
+from app.services.websites.website_hypestat_jobs import (
     list_hypestat_fetch_jobs,
     queue_missing_website_hypestat_profiles,
     retry_failed_hypestat_fetch_jobs,
     retry_hypestat_fetch_job,
 )
-from app.services.website_ahrefs_jobs import (
+from app.services.websites.website_ahrefs_jobs import (
     queue_missing_website_ahrefs_domain_ratings,
 )
-from app.services.pagespeed_jobs import queue_missing_website_pagespeed_scans
-from app.services.website_classification import (
+from app.services.integrations.pagespeed_jobs import queue_missing_website_pagespeed_scans
+from app.services.websites.website_classification import (
     get_classification_job,
     list_classification_jobs,
     reclassify_saved_website,
@@ -96,29 +96,29 @@ from app.services.website_classification import (
     retry_classification_job,
     retry_failed_classification_jobs,
 )
-from app.services.website_enrichment_counts import (
+from app.services.websites.website_enrichment_counts import (
     get_website_enrichment_counts,
 )
 from app.services.normalization import normalize_domain
-from app.services.website_registry import (
+from app.services.websites.website_registry import (
     canonical_website_url,
     update_websites_status,
 )
-from app.services.ahrefs import (
+from app.services.integrations.ahrefs import (
     fetch_website_ahrefs_metrics,
 )
-from app.services.website_hypestat import refetch_website_hypestat_profile
-from app.services.website_registry_query import (
+from app.services.websites.website_hypestat import refetch_website_hypestat_profile
+from app.services.websites.website_registry_query import (
     WebsiteSortKey,
     get_latest_outreach_sender_emails,
     get_website_registry_facets,
     get_website_registry_page,
     get_website_registry_stats,
 )
-from app.services.website_analytics_snapshots import (
+from app.services.websites.website_analytics_snapshots import (
     get_website_analytics_snapshot,
 )
-from app.services.master_websites import (
+from app.services.websites.master_websites import (
     ensure_master_website_link,
     get_master_analytics_by_ids,
     get_master_crawls_by_ids,
@@ -126,7 +126,7 @@ from app.services.master_websites import (
     get_or_create_master_website,
     update_master_website_analytics,
 )
-from app.services.crawl_storage import load_crawl_document
+from app.services.crawl.crawl_storage import load_crawl_document
 from app.tenant_context import TenantContext
 
 

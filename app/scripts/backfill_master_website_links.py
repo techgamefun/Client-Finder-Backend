@@ -14,7 +14,7 @@ from app.master_models import (
     MasterPageSpeedScan,
     MasterWebsiteCrawl,
 )
-from app.services.master_websites import get_or_create_master_website
+from app.services.websites.master_websites import get_or_create_master_website
 from app.services.normalization import normalize_domain
 from sqlalchemy import select
 

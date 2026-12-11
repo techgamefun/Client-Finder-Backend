@@ -26,7 +26,7 @@ from app.schemas.email_templates import (
     EmailTemplateUpdate,
     EmailTemplateVariableMetadata,
 )
-from app.services.email_templates import (
+from app.services.email.email_templates import (
     TEMPLATE_VARIABLES,
     build_website_context,
     build_sender_info,
@@ -34,11 +34,11 @@ from app.services.email_templates import (
     validate_email_template_syntax,
 )
 from app.services.application_settings import get_user_provider_api_key
-from app.services.gemini_template_generator import generate_email_template_draft
-from app.services.groq_template_generator import (
+from app.services.integrations.gemini_template_generator import generate_email_template_draft
+from app.services.integrations.groq_template_generator import (
     generate_email_template_draft as generate_groq_template_draft,
 )
-from app.services.gmail import (
+from app.services.email.gmail import (
     get_gmail_account_email,
     send_gmail_message,
 )

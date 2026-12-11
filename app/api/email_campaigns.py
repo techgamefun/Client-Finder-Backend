@@ -18,7 +18,7 @@ from app.schemas.email_campaigns import (
     EmailCampaignRecipientCounts,
     EmailCampaignResponse,
 )
-from app.services.campaign_service import (
+from app.services.email.campaign_service import (
     campaign_recipient_counts,
     delete_campaign,
     get_campaign_or_404,

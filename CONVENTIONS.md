@@ -50,7 +50,8 @@
 
 ## Tests
 
-- Place tests under `test/` and use the shared `client` fixture for HTTP
+- Place tests under `tests/{unit,integration,api}/` and use the shared `client`
+  fixture for HTTP
   behavior. It configures an isolated in-memory SQLite database.
 - Test observable behavior, including response status/body and persisted
   records. For transaction-sensitive behavior, verify rollback as well as the

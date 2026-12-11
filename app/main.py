@@ -1,4 +1,3 @@
-import asyncio
 import logging
 
 from contextlib import asynccontextmanager
@@ -11,14 +10,7 @@ from app.database import SessionLocal, database_url, engine
 from app.http_clients import HTTPClientPool, install_http_client_pool, reset_http_client_pool
 from app.auth_middleware import authenticate_request
 from app.services.auth import validate_auth_configuration
-from app.services.website_crawl_imports import (
-    run_website_crawl_import_worker,
-)
-from app.services.website_analytics_snapshots import (
-    run_website_analytics_snapshot_worker,
-)
-from app.services.job_retention import run_job_retention_worker
-from app.services.website_analytics_index import (
+from app.services.websites.website_analytics_index import (
     backfill_website_analytics_indexes,
 )
 
@@ -39,7 +31,7 @@ from app.api.overview import router as overview_router
 from app.api.settings import router as settings_router
 from app.api.google_oauth import router as google_oauth_router
 from app.api.websites import router as websites_router
-from app.api.website_crawler import (
+from app.api.website_crawls import (
     router as website_crawler_router,
     website_add_router,
 )
@@ -153,40 +145,9 @@ async def lifespan(app: FastAPI):
     http_client_pool = HTTPClientPool()
     app.state.http_client_pool = http_client_pool
     pool_token = install_http_client_pool(http_client_pool)
-    website_import_worker = None
-    website_analytics_worker = None
-    job_retention_worker = None
-    if settings.environment != "test":
-        website_import_worker = asyncio.create_task(
-            run_website_crawl_import_worker(app.state.session_factory),
-        )
-        website_analytics_worker = asyncio.create_task(
-            run_website_analytics_snapshot_worker(app.state.session_factory),
-        )
-        job_retention_worker = asyncio.create_task(
-            run_job_retention_worker(app.state.session_factory),
-        )
     try:
         yield
     finally:
-        if website_import_worker is not None:
-            website_import_worker.cancel()
-            try:
-                await website_import_worker
-            except asyncio.CancelledError:
-                pass
-        if website_analytics_worker is not None:
-            website_analytics_worker.cancel()
-            try:
-                await website_analytics_worker
-            except asyncio.CancelledError:
-                pass
-        if job_retention_worker is not None:
-            job_retention_worker.cancel()
-            try:
-                await job_retention_worker
-            except asyncio.CancelledError:
-                pass
         reset_http_client_pool(pool_token)
         await http_client_pool.aclose()
 

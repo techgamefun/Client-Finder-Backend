@@ -12,7 +12,7 @@ from app.schemas.job_queue import (
     QueueJobsPageResponse,
 )
 from app.schemas.pagespeed import PageSpeedScanJobResponse
-from app.services.pagespeed_jobs import (
+from app.services.integrations.pagespeed_jobs import (
     list_pagespeed_scan_jobs,
     retry_failed_pagespeed_scan_jobs,
     retry_pagespeed_scan_job,

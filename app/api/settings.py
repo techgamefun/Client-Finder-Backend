@@ -19,14 +19,14 @@ from app.services.application_settings import (
     get_user_provider_api_key,
     save_application_settings,
 )
-from app.services.ahrefs import get_ahrefs_usage
-from app.services.discovery import get_tavily_usage
-from app.services.hypestat_usage import get_hypestat_usage
-from app.services.octoparse import (
+from app.services.integrations.ahrefs import get_ahrefs_usage
+from app.services.discovery.discovery import get_tavily_usage
+from app.services.integrations.hypestat_usage import get_hypestat_usage
+from app.services.integrations.octoparse import (
     get_octoparse_usage,
     search_octoparse_templates,
 )
-from app.services.groq_template_generator import list_available_draft_models
+from app.services.integrations.groq_template_generator import list_available_draft_models
 from app.tenant_context import get_tenant_context
 
 

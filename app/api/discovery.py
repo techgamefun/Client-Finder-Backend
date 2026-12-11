@@ -30,7 +30,7 @@ from app.services.application_settings import (
     get_tavily_api_key,
     get_user_provider_api_key,
 )
-from app.services.discovery import (
+from app.services.discovery.discovery import (
     StartedProviderJob,
     deduplicate_discovery_results,
     distribute_result_limit,
@@ -38,12 +38,12 @@ from app.services.discovery import (
     search_multiple_with_selected_tools,
     search_with_selected_tools,
 )
-from app.services.discovery_query_generator import (
+from app.services.discovery.discovery_query_generator import (
     generate_discovery_search_keywords,
 )
-from app.services.ahrefs import fetch_discovery_domain_ratings
-from app.services.discovery_websites import save_discovered_websites
-from app.services.octoparse import poll_octoparse_job
+from app.services.integrations.ahrefs import fetch_discovery_domain_ratings
+from app.services.discovery.discovery_websites import save_discovered_websites
+from app.services.integrations.octoparse import poll_octoparse_job
 from app.tenant_context import TenantContext
 
 router = APIRouter(

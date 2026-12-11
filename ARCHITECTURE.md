@@ -184,7 +184,8 @@ app/main.py                 FastAPI app, router registration, health check
   application metadata for Alembic.
 - Organization descriptions and user first/last names are stored on their
   respective records and introduced by the organization-members migration.
-- `test/` exercises schemas, API routes, and service workflows. The shared
+- `tests/` exercises schemas, API routes, and service workflows, grouped into
+  `unit/`, `integration/`, and `api/`. The shared
   `client` fixture overrides the app's database dependency with SQLite.
 
 ## Request and data flows

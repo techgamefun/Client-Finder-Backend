@@ -44,7 +44,7 @@ from app.schemas.gmail import (
     UserGmailAssignmentCreate,
     UserGmailAssignmentResponse,
 )
-from app.services.gmail import (
+from app.services.email.gmail import (
     compose_gmail_message,
     encrypt_refresh_token,
     get_gmail_message,
@@ -52,7 +52,7 @@ from app.services.gmail import (
     list_gmail_messages,
     reply_to_gmail_message,
 )
-from app.services.gmail_oauth import (
+from app.services.email.gmail_oauth import (
     GoogleOAuthTokens,
     GoogleProfile,
     GoogleOAuthState,

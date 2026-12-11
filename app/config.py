@@ -52,6 +52,7 @@ class Settings(BaseSettings):
     google_oauth_state_secret: str | None = None
     email_unsubscribe_secret: str | None = None
     gmail_token_encryption_key: str | None = None
+    provider_key_encryption_key: str | None = None
     upstash_redis_rest_url: str | None = None
     upstash_redis_rest_token: str | None = None
     b2_s3_endpoint: str | None = Field(

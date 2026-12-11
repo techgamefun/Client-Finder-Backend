@@ -6,6 +6,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 
+from app.credential_encryption import decrypt_credential, encrypt_credential
 from app.models import (
     ApplicationSettings,
     UserProviderCredential,
@@ -70,7 +71,9 @@ def get_user_provider_api_key(
             UserProviderCredential.provider == provider,
         )
     )
-    return credential.api_key if credential is not None else None
+    if credential is None:
+        return None
+    return decrypt_credential(credential.api_key_encrypted)
 
 
 def save_user_provider_api_key(
@@ -101,11 +104,11 @@ def save_user_provider_api_key(
             UserProviderCredential(
                 user_id=user_id,
                 provider=provider,
-                api_key=normalized_key,
+                api_key_encrypted=encrypt_credential(normalized_key),
             )
         )
     else:
-        credential.api_key = normalized_key
+        credential.api_key_encrypted = encrypt_credential(normalized_key)
 
 
 def get_hypestat_settings(db: Session) -> HypeStatSettings:

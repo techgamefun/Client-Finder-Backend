@@ -278,6 +278,7 @@ GOOGLE_OAUTH_CLIENT_SECRET=your-google-oauth-client-secret
 GOOGLE_OAUTH_REDIRECT_URI=http://localhost:8000/api/v1/gmail/callback
 GOOGLE_OAUTH_STATE_SECRET=generate-a-random-64-character-hex-secret
 GMAIL_TOKEN_ENCRYPTION_KEY=replace-with-generated-Fernet-key
+PROVIDER_KEY_ENCRYPTION_KEY=replace-with-a-different-generated-Fernet-key
 EMAIL_UNSUBSCRIBE_SECRET=generate-a-random-64-character-hex-secret
 B2_S3_ENDPOINT=https://s3.us-west-004.backblazeb2.com
 B2_KEY_ID=replace-with-your-b2-key-id
@@ -291,6 +292,10 @@ VAPID_PUBLIC_KEY=your-vapid-public-key
 VAPID_PRIVATE_KEY=your-vapid-private-key
 VAPID_SUBJECT=mailto:admin@example.com
 ```
+
+`PROVIDER_KEY_ENCRYPTION_KEY` must remain stable because it encrypts saved
+provider API keys. Set it before running migrations; the credential migration
+requires it to encrypt existing provider keys.
 
 `PLATFORM_ADMIN_EMAILS` is a comma-separated allowlist for platform
 administrators. The first account created through `/auth/bootstrap` is also
@@ -572,8 +577,14 @@ By default, Uvicorn listens on `http://127.0.0.1:8000`.
 
 ### Background workers
 
-The Agent also runs a background worker that calculates and refreshes
-organization website analytics snapshots. The first request for an
+Run the Python background workers separately from the API process:
+
+```powershell
+.\.venv\Scripts\python.exe -m app.workers
+```
+
+The worker process calculates and refreshes organization website analytics
+snapshots. The first request for an
 organization's analytics returns `202 Accepted`; the frontend polls until the
 snapshot is ready.
 Website crawl jobs are owned by the standalone Go worker in
@@ -822,11 +833,16 @@ website-crawler extraction and persistence, and transaction rollback behavior.
 app/
   api/          HTTP routes and database dependency
   schemas/      Pydantic request/response validation
-  services/     Website discovery, crawling, and normalization logic
+  services/     Domain-organized website, crawl, email, discovery, and
+                integration services
+  workers/      Standalone background-worker entrypoint
   config.py     Environment-backed application settings
   database.py   SQLAlchemy engine, base, and sessions
-  models.py     SQLAlchemy data models
+  models/       SQLAlchemy data models grouped by domain
   main.py       FastAPI application and health endpoint
 migrations/     Alembic environment and schema revisions
-test/           API, schema, and service tests
+tests/
+  api/          API route tests
+  integration/  database and cross-service tests
+  unit/         focused unit tests
 ```
