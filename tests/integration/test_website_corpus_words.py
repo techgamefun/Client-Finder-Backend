@@ -260,6 +260,7 @@ def test_corpus_words_endpoint_reads_current_shared_master_analysis(client):
                 "is_phrase": False,
             }
         ]
+        assert index.primary_keyword == "consulting"
         assert index.corpus_algorithm_version == 2
         assert index.corpus_source_crawled_at == crawled_at.replace(
             tzinfo=None

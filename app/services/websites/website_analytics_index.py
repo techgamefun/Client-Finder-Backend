@@ -221,6 +221,11 @@ def get_website_analytics_index_values(
                 ),
                 "latest_crawled_at": latest_crawls.get(master_id),
                 "corpus_words": corpus_words.get(master_id, []),
+                "primary_keyword": (
+                    corpus_words.get(master_id, [{}])[0].get("word", "").lower()
+                    if corpus_words.get(master_id)
+                    else None
+                ),
                 "corpus_algorithm_version": (
                     corpus.algorithm_version if corpus else None
                 ),

@@ -50,6 +50,8 @@ from app.schemas.website import (
     WebsiteHypeStatProfileResponse,
     WebsiteHypeStatFetchJobResponse,
     WebsiteAhrefsMetricsResponse,
+    WebsiteNotesResponse,
+    WebsiteNotesUpdate,
     WebsiteBulkEnrichmentResponse,
     WebsiteBatchStatusUpdateRequest,
     WebsiteBatchStatusUpdateResponse,
@@ -1125,6 +1127,7 @@ def get_website_detail(
             else {},
         ),
         master_analytics_data=master_data,
+        notes=website.notes,
         contacts=[
             WebsiteContactResponse.model_validate(contact)
             for contact in website.contacts
@@ -1159,6 +1162,23 @@ def get_website_detail(
             for keyword in website.search_keywords
         ],
     )
+
+
+@router.patch(
+    "/{website_id}/notes",
+    response_model=WebsiteNotesResponse,
+)
+def update_website_notes(
+    website_id: UUID,
+    payload: WebsiteNotesUpdate,
+    context: CurrentContext,
+    db: WebsiteSession,
+) -> WebsiteNotesResponse:
+    website = _get_website_for_context(db, website_id, context)
+    website.notes = payload.notes
+    db.commit()
+    db.refresh(website)
+    return WebsiteNotesResponse(notes=website.notes)
 
 
 @router.get(

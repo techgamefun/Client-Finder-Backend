@@ -189,6 +189,7 @@ class Website(TenantOwnedMixin, Base):
     city: Mapped[str | None] = mapped_column(String(100))
     state: Mapped[str | None] = mapped_column(String(100))
     software_need: Mapped[str | None] = mapped_column(Text)
+    notes: Mapped[str | None] = mapped_column(Text)
     lead_score: Mapped[int | None] = mapped_column(Integer)
     last_email_sent_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
@@ -345,6 +346,7 @@ class WebsiteAnalyticsIndex(Base):
         default=list,
         server_default="[]",
     )
+    primary_keyword: Mapped[str | None] = mapped_column(String(255))
     corpus_algorithm_version: Mapped[int | None] = mapped_column(Integer)
     corpus_source_crawled_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True)
@@ -395,6 +397,11 @@ class WebsiteAnalyticsIndex(Base):
             "ix_website_analytics_indexes_org_ahrefs_rating",
             "organization_id",
             "ahrefs_domain_rating",
+        ),
+        Index(
+            "ix_website_analytics_indexes_org_primary_keyword",
+            "organization_id",
+            "primary_keyword",
         ),
         Index(
             "ix_website_analytics_indexes_org_pagespeed_desktop",

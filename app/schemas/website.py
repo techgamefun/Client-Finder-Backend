@@ -18,6 +18,7 @@ from app.schemas.website_crawl import (
     CrawlPageClassification,
     WebsiteCrawlResponse,
 )
+from app.services.html_sanitizer import sanitize_rich_text
 
 
 class WebsiteHypeStatCountryDomains(BaseModel):
@@ -322,6 +323,7 @@ class WebsiteAhrefsMetricsResponse(BaseModel):
 class WebsiteDetailResponse(BaseModel):
     website: WebsiteResponse
     master_analytics_data: dict[str, Any] = Field(default_factory=dict)
+    notes: str | None = None
     contacts: list["WebsiteContactResponse"] = Field(default_factory=list)
     crawl: WebsiteCrawlResponse | None
     pagespeed_scans: list[PageSpeedScanSummary] = Field(default_factory=list)
@@ -333,6 +335,26 @@ class WebsiteDetailResponse(BaseModel):
     discovery_keywords: list[WebsiteDiscoveryKeywordResponse] = Field(
         default_factory=list,
     )
+
+
+class WebsiteNotesUpdate(BaseModel):
+    notes: str | None = Field(max_length=20_000)
+
+    @field_validator("notes", mode="before")
+    @classmethod
+    def normalize_notes(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("Notes must be a string.")
+        normalized = value.strip()
+        if not normalized:
+            return None
+        return sanitize_rich_text(normalized)
+
+
+class WebsiteNotesResponse(BaseModel):
+    notes: str | None
 
 
 class WebsiteCorpusWordStat(BaseModel):

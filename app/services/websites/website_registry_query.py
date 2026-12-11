@@ -39,6 +39,7 @@ WebsiteSortKey = Literal[
     "website",
     "tld_domain",
     "emails",
+    "keywords",
     "website_type",
     "site_topic",
     "service",
@@ -332,6 +333,13 @@ def _tenant_sort_column(sort_by: WebsiteSortKey):
 
 
 def _analytics_sort_column(sort_by: WebsiteSortKey):
+    if sort_by == "keywords":
+        return (
+            select(WebsiteAnalyticsIndex.primary_keyword)
+            .where(WebsiteAnalyticsIndex.website_id == Website.id)
+            .correlate(Website)
+            .scalar_subquery()
+        )
     columns = {
         "crawled_at": WebsiteAnalyticsIndex.latest_crawled_at,
         "hypestat_monthly_visits": WebsiteAnalyticsIndex.monthly_visits,

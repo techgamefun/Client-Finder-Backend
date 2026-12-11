@@ -13,6 +13,8 @@ from conftest import (
     store_test_crawl_document,
 )
 from app.master_models import (
+    MasterCorpusAnalysis,
+    MasterCorpusWord,
     MasterHypeStatProfile,
     MasterPageSpeedScan,
     MasterWebsite,
@@ -304,6 +306,105 @@ def test_registry_filters_sorts_and_returns_tld_domain(client):
     ] == ["co.uk", "com"]
     assert facets.status_code == 200
     assert facets.json()["tld_domains"] == ["co.uk", "com"]
+
+
+def test_registry_sorts_by_primary_keyword_and_keeps_missing_last(client):
+    with TestingSessionLocal() as db:
+        websites = [
+            Website(
+                website_url="https://beta.example/",
+                domain="beta.example",
+            ),
+            Website(
+                website_url="https://alpha.example/",
+                domain="alpha.example",
+            ),
+            Website(
+                website_url="https://missing.example/",
+                domain="missing.example",
+            ),
+        ]
+        db.add_all(websites)
+        db.flush()
+        db.add_all(
+            [
+                MasterCorpusAnalysis(
+                    master_website_id=websites[0].master_website_id,
+                    algorithm_version=2,
+                    source_crawled_at=datetime.now(timezone.utc),
+                    computed_at=datetime.now(timezone.utc),
+                ),
+                MasterCorpusWord(
+                    master_website_id=websites[0].master_website_id,
+                    word="Beta keyword",
+                    score=2,
+                    is_phrase=False,
+                ),
+                MasterCorpusWord(
+                    master_website_id=websites[0].master_website_id,
+                    word="Secondary",
+                    score=1,
+                    is_phrase=False,
+                ),
+                MasterCorpusAnalysis(
+                    master_website_id=websites[1].master_website_id,
+                    algorithm_version=2,
+                    source_crawled_at=datetime.now(timezone.utc),
+                    computed_at=datetime.now(timezone.utc),
+                ),
+                MasterCorpusWord(
+                    master_website_id=websites[1].master_website_id,
+                    word="alpha keyword",
+                    score=3,
+                    is_phrase=False,
+                ),
+            ]
+        )
+        db.commit()
+        master_ids = [website.master_website_id for website in websites]
+
+    sync_website_analytics_indexes(master_ids)
+
+    ascending = client.get(
+        "/api/v1/websites/registry-page",
+        params={
+            "limit": 2,
+            "offset": 0,
+            "sort_by": "keywords",
+            "sort_direction": "ascending",
+        },
+    )
+    descending = client.get(
+        "/api/v1/websites/registry-page",
+        params={
+            "limit": 2,
+            "offset": 0,
+            "sort_by": "keywords",
+            "sort_direction": "descending",
+        },
+    )
+    second_page = client.get(
+        "/api/v1/websites/registry-page",
+        params={
+            "limit": 2,
+            "offset": 1,
+            "sort_by": "keywords",
+            "sort_direction": "ascending",
+        },
+    )
+
+    assert ascending.status_code == 200
+    assert [
+        item["domain"] for item in ascending.json()["items"]
+    ] == ["alpha.example", "beta.example"]
+    assert descending.status_code == 200
+    assert [
+        item["domain"] for item in descending.json()["items"]
+    ] == ["beta.example", "alpha.example"]
+    assert second_page.status_code == 200
+    assert [
+        item["domain"] for item in second_page.json()["items"]
+    ] == ["beta.example", "missing.example"]
 
 
 def test_website_services_can_be_replaced_and_are_returned_in_registry(client):
@@ -1598,6 +1699,61 @@ def test_website_detail_returns_404_for_unknown_id(client):
     response = client.get(f"/api/v1/websites/{uuid4()}")
 
     assert response.status_code == 404
+
+
+def test_website_notes_can_be_saved_updated_and_cleared(client):
+    with TestingSessionLocal() as db:
+        website = Website(
+            website_url="https://notes.example/",
+            domain="notes.example",
+        )
+        db.add(website)
+        db.commit()
+        website_id = website.id
+
+    saved = client.patch(
+        f"/api/v1/websites/{website_id}/notes",
+        json={
+            "notes": (
+                "  <p><strong>Follow up</strong> with the sales team.</p>"
+                '<script>alert("unsafe")</script>'
+                '<a href="javascript:alert(1)">link</a>  '
+            ),
+        },
+    )
+
+    assert saved.status_code == 200
+    assert saved.json() == {
+        "notes": (
+            '<p><strong>Follow up</strong> with the sales team.</p>'
+            'alert("unsafe")'
+            "<a>link</a>"
+        ),
+    }
+
+    detail = client.get(f"/api/v1/websites/{website_id}")
+    assert detail.status_code == 200
+    assert detail.json()["notes"] == saved.json()["notes"]
+
+    updated = client.patch(
+        f"/api/v1/websites/{website_id}/notes",
+        json={"notes": "Review pricing before outreach."},
+    )
+    assert updated.status_code == 200
+    assert updated.json() == {"notes": "Review pricing before outreach."}
+
+    cleared = client.patch(
+        f"/api/v1/websites/{website_id}/notes",
+        json={"notes": "   "},
+    )
+    assert cleared.status_code == 200
+    assert cleared.json() == {"notes": None}
+
+    too_long = client.patch(
+        f"/api/v1/websites/{website_id}/notes",
+        json={"notes": "x" * 20_001},
+    )
+    assert too_long.status_code == 422
 
 
 def test_website_detail_includes_only_pagespeed_scores(client):

@@ -330,6 +330,10 @@ def test_organizations_cannot_read_or_overwrite_each_others_data(client):
             f"/api/v1/websites/{first_website_id}/contacts"
         ).status_code == 404
         assert second_client.patch(
+            f"/api/v1/websites/{first_website_id}/notes",
+            json={"notes": "Cross-tenant note"},
+        ).status_code == 404
+        assert second_client.patch(
             f"/api/v1/websites/{second_website_id}/contacts/"
             f"{first_contact.json()['id']}",
             json={"name": "Cross-tenant edit"},
