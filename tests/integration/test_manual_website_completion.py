@@ -8,7 +8,6 @@ from conftest import (
     WebsiteCrawl,
 )
 from app.master_models import MasterWebsiteCrawl
-from app.credential_encryption import encrypt_credential
 from app.models import (
     Contact,
     PageSpeedScanJob,
@@ -45,7 +44,7 @@ def _set_provider_credentials() -> None:
                 UserProviderCredential(
                     user_id=user_id,
                     provider=provider,
-                    api_key_encrypted=encrypt_credential(f"test-{provider}-key"),
+                    api_key=f"test-{provider}-key",
                 )
                 for provider in ("ahrefs", "hypestat", "pagespeed")
             ]

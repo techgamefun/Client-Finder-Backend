@@ -99,7 +99,7 @@ from app.services.websites.website_classification import (
 from app.services.websites.website_enrichment_counts import (
     get_website_enrichment_counts,
 )
-from app.services.normalization import normalize_domain
+from app.services.normalization import extract_tld, normalize_domain
 from app.services.websites.website_registry import (
     canonical_website_url,
     update_websites_status,
@@ -435,6 +435,7 @@ def list_website_registry_page(
     page_type: str | None = Query(default=None, max_length=64),
     category: str | None = Query(default=None, max_length=100),
     discovery_source: str | None = Query(default=None, max_length=255),
+    tld_domain: Annotated[str, Query(max_length=63)] = "",
     minimum_monthly_visits: float | None = Query(default=None, ge=0),
     minimum_referring_domains: float | None = Query(default=None, ge=0),
     maximum_global_rank: float | None = Query(default=None, ge=1),
@@ -506,6 +507,7 @@ def list_website_registry_page(
                 page_type,
                 category,
                 discovery_source,
+                tld_domain or None,
                 minimum_monthly_visits,
                 minimum_referring_domains,
                 maximum_global_rank,
@@ -589,6 +591,7 @@ def list_website_registry_page(
             page_type=page_type,
             category=category,
             discovery_source=discovery_source,
+            tld_domain=tld_domain,
             minimum_monthly_visits=minimum_monthly_visits,
             minimum_referring_domains=minimum_referring_domains,
             maximum_global_rank=maximum_global_rank,
@@ -1370,6 +1373,7 @@ def update_website(
                 detail="A website with this domain already exists.",
             )
         website.domain = domain
+        website.tld_domain = extract_tld(domain)
         website.website_url = canonical_website_url(str(requested_website_url))
         website.domain_resolution_needed = False
         website.master_website_id = get_or_create_master_website(
@@ -1553,6 +1557,7 @@ def _website_response(
         id=website.id,
         website_url=website.website_url,
         domain=website.domain,
+        tld_domain=website.tld_domain,
         emails=sorted(emails_by_normalized.values(), key=str.casefold),
         phones=sorted(phones_by_normalized.values(), key=str.casefold),
         services=[

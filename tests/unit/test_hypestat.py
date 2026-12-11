@@ -4,7 +4,6 @@ from uuid import uuid4
 import httpx
 from sqlalchemy import select
 
-from app.credential_encryption import encrypt_credential
 from app.models import (
     UserProviderCredential,
     Website,
@@ -123,7 +122,7 @@ def test_hypestat_usage_endpoint_returns_official_usage(client, monkeypatch):
             UserProviderCredential(
                 user_id=context.user_id,
                 provider="hypestat",
-                api_key_encrypted=encrypt_credential(api_key),
+                api_key=api_key,
             ),
         )
         db.commit()
@@ -274,7 +273,7 @@ def test_failed_hypestat_profile_jobs_can_be_retried(client, monkeypatch):
             UserProviderCredential(
                 user_id=context.user_id,
                 provider="hypestat",
-                api_key_encrypted=encrypt_credential("test-hypestat-api-key"),
+                api_key="test-hypestat-api-key",
             ),
         )
         website = Website(
@@ -337,7 +336,7 @@ def test_batch_retry_skips_non_failed_hypestat_jobs(client, monkeypatch):
             UserProviderCredential(
                 user_id=context.user_id,
                 provider="hypestat",
-                api_key_encrypted=encrypt_credential("test-hypestat-api-key"),
+                api_key="test-hypestat-api-key",
             ),
         )
         jobs = []

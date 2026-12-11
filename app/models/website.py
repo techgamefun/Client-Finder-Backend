@@ -174,6 +174,12 @@ class Website(TenantOwnedMixin, Base):
         String(255),
         nullable=False,
     )
+    tld_domain: Mapped[str] = mapped_column(
+        String(63),
+        nullable=False,
+        default="",
+        server_default="",
+    )
     master_website_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True),
         index=True,
@@ -291,6 +297,11 @@ class Website(TenantOwnedMixin, Base):
             "organization_id",
             "created_at",
             "id",
+        ),
+        Index(
+            "ix_websites_organization_tld_domain",
+            "organization_id",
+            "tld_domain",
         ),
     )
 

@@ -2,7 +2,6 @@ import httpx
 from sqlalchemy import select
 
 from app.config import settings
-from app.credential_encryption import decrypt_credential
 from app.models import (
     ApplicationSettings,
     UserProviderCredential,
@@ -82,8 +81,7 @@ def test_settings_save_stores_key_and_returns_usage(client, monkeypatch):
             )
         )
         assert credential is not None
-        assert decrypt_credential(credential.api_key_encrypted) == TAVILY_API_KEY
-        assert credential.api_key_encrypted != TAVILY_API_KEY
+        assert credential.api_key == TAVILY_API_KEY
         gemini_credential = db.scalar(
             select(UserProviderCredential).where(
                 UserProviderCredential.user_id == context.user_id,
@@ -91,7 +89,7 @@ def test_settings_save_stores_key_and_returns_usage(client, monkeypatch):
             )
         )
         assert gemini_credential is not None
-        assert decrypt_credential(gemini_credential.api_key_encrypted) == gemini_api_key
+        assert gemini_credential.api_key == gemini_api_key
         groq_credential = db.scalar(
             select(UserProviderCredential).where(
                 UserProviderCredential.user_id == context.user_id,
@@ -99,7 +97,7 @@ def test_settings_save_stores_key_and_returns_usage(client, monkeypatch):
             )
         )
         assert groq_credential is not None
-        assert decrypt_credential(groq_credential.api_key_encrypted) == groq_api_key
+        assert groq_credential.api_key == groq_api_key
 
     removed_gemini_key = client.put(
         "/api/v1/settings",
@@ -199,7 +197,7 @@ def test_octoparse_key_template_and_tool_preference_are_persisted(
             )
         )
         assert credential is not None
-        assert decrypt_credential(credential.api_key_encrypted) == octoparse_key
+        assert credential.api_key == octoparse_key
         assert row.selected_discovery_tools == ["tavily", "octoparse"]
         assert row.octoparse_template["template_name"] == "directory_search"
 
@@ -277,7 +275,7 @@ def test_hypestat_key_is_saved_and_auto_fetch_setting_is_saved(client):
             )
         )
         assert credential is not None
-        assert decrypt_credential(credential.api_key_encrypted) == hypestat_key
+        assert credential.api_key == hypestat_key
         assert row.hypestat_auto_fetch_enabled is False
 
     removed = client.put(

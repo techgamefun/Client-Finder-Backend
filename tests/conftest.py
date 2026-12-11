@@ -228,11 +228,6 @@ def client(monkeypatch):
     monkeypatch.setattr(settings, "tavily_api_key", None)
     monkeypatch.setattr(settings, "octoparse_api_key", None)
     monkeypatch.setattr(settings, "google_pagespeed_api_key", None)
-    monkeypatch.setattr(
-        settings,
-        "provider_key_encryption_key",
-        "fXV5sWjsKB6JgeU_G8q1Zex6MNUhTHm09B9p5l-Y30w=",
-    )
     monkeypatch.setattr(settings, "b2_s3_endpoint", "https://s3.example.test")
     monkeypatch.setattr(settings, "b2_key_id", "test-b2-key")
     monkeypatch.setattr(settings, "b2_app_key", "test-b2-secret")

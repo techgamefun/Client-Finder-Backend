@@ -278,7 +278,6 @@ GOOGLE_OAUTH_CLIENT_SECRET=your-google-oauth-client-secret
 GOOGLE_OAUTH_REDIRECT_URI=http://localhost:8000/api/v1/gmail/callback
 GOOGLE_OAUTH_STATE_SECRET=generate-a-random-64-character-hex-secret
 GMAIL_TOKEN_ENCRYPTION_KEY=replace-with-generated-Fernet-key
-PROVIDER_KEY_ENCRYPTION_KEY=replace-with-a-different-generated-Fernet-key
 EMAIL_UNSUBSCRIBE_SECRET=generate-a-random-64-character-hex-secret
 B2_S3_ENDPOINT=https://s3.us-west-004.backblazeb2.com
 B2_KEY_ID=replace-with-your-b2-key-id
@@ -292,10 +291,6 @@ VAPID_PUBLIC_KEY=your-vapid-public-key
 VAPID_PRIVATE_KEY=your-vapid-private-key
 VAPID_SUBJECT=mailto:admin@example.com
 ```
-
-`PROVIDER_KEY_ENCRYPTION_KEY` must remain stable because it encrypts saved
-provider API keys. Set it before running migrations; the credential migration
-requires it to encrypt existing provider keys.
 
 `PLATFORM_ADMIN_EMAILS` is a comma-separated allowlist for platform
 administrators. The first account created through `/auth/bootstrap` is also

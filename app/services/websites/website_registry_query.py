@@ -37,6 +37,7 @@ from app.services.websites.master_websites import get_master_analytics_by_ids
 
 WebsiteSortKey = Literal[
     "website",
+    "tld_domain",
     "emails",
     "website_type",
     "site_topic",
@@ -163,6 +164,7 @@ def _tenant_conditions(
     page_type: str | None,
     category: str | None,
     discovery_source: str | None,
+    tld_domain: str,
     service_type: str,
     service_direction: str | None,
     service_currency: str | None,
@@ -187,6 +189,9 @@ def _tenant_conditions(
                 Website.discovery_provider == discovery_source,
             )
         )
+    if tld_domain:
+        normalized_tld = tld_domain.strip().lstrip(".").casefold()
+        conditions.append(Website.tld_domain == normalized_tld)
 
     service_conditions = []
     normalized_service_type = service_type.strip().casefold()
@@ -319,6 +324,7 @@ def _tenant_sort_column(sort_by: WebsiteSortKey):
         )
     return {
         "website": Website.domain,
+        "tld_domain": Website.tld_domain,
         "website_type": Website.page_type,
         "site_topic": cast(Website.site_topic, String),
         "language": Website.language,
@@ -475,6 +481,7 @@ def _search_conditions(search: str) -> list[Any]:
         or_(
             func.lower(Website.website_url).contains(pattern),
             func.lower(Website.domain).contains(pattern),
+            func.lower(Website.tld_domain).contains(pattern),
             func.lower(func.coalesce(Website.category, "")).contains(pattern),
             func.lower(func.coalesce(Website.page_type, "")).contains(pattern),
             func.lower(cast(Website.site_topic, String)).contains(pattern),
@@ -541,6 +548,7 @@ def get_website_registry_page(
     page_type: str | None,
     category: str | None,
     discovery_source: str | None,
+    tld_domain: str,
     minimum_monthly_visits: float | None,
     minimum_referring_domains: float | None,
     maximum_global_rank: float | None,
@@ -570,6 +578,7 @@ def get_website_registry_page(
         page_type=page_type,
         category=category,
         discovery_source=discovery_source,
+        tld_domain=tld_domain,
         service_type=service_type,
         service_direction=service_direction,
         service_currency=service_currency,
@@ -782,6 +791,7 @@ def get_website_registry_facets(db: Session) -> dict[str, list[str]]:
             Website.site_topic,
             Website.discovery_source,
             Website.discovery_provider,
+            Website.tld_domain,
             Website.master_website_id,
         )
         .where(
@@ -790,18 +800,21 @@ def get_website_registry_facets(db: Session) -> dict[str, list[str]]:
         )
     ).all()
     analytics_by_id = get_master_analytics_by_ids(
-        master_id for _, _, _, _, master_id in rows if master_id is not None
+        master_id for _, _, _, _, _, master_id in rows if master_id is not None
     )
     categories: set[str] = set()
     discovery_sources: set[str] = set()
+    tld_domains: set[str] = set()
     hypestat_countries: set[str] = set()
     backlink_countries: set[str] = set()
     audience_countries: set[str] = set()
-    for _, site_topic, source, provider, master_id in rows:
+    for _, site_topic, source, provider, tld_domain, master_id in rows:
         categories.update(site_topic or ["unclassified"])
         discovery_sources.add(source)
         if provider:
             discovery_sources.add(provider)
+        if tld_domain:
+            tld_domains.add(tld_domain)
         analytics = (
             analytics_by_id.get(master_id, {}) if master_id is not None else {}
         )
@@ -820,6 +833,7 @@ def get_website_registry_facets(db: Session) -> dict[str, list[str]]:
     return {
         "categories": sorted(categories),
         "discovery_sources": sorted(discovery_sources),
+        "tld_domains": sorted(tld_domains),
         "hypestat_countries": sorted(hypestat_countries),
         "backlink_countries": sorted(backlink_countries),
         "audience_countries": sorted(audience_countries),

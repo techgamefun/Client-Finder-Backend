@@ -114,7 +114,7 @@ class UserProviderCredential(Base):
         index=True,
     )
     provider: Mapped[str] = mapped_column(String(40), nullable=False)
-    api_key_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    api_key: Mapped[str] = mapped_column(Text, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),

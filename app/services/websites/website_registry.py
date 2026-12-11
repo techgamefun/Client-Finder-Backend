@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import Website
-from app.services.normalization import normalize_domain
+from app.services.normalization import extract_tld, normalize_domain
 from app.services.websites.master_websites import (
     ensure_master_website_link,
     get_or_create_master_website,
@@ -76,6 +76,7 @@ def upsert_website(
     domain = normalize_domain(website_url)
     if domain is None:
         raise ValueError(f"Could not determine a website domain from {website_url!r}.")
+    tld_domain = extract_tld(domain)
     canonical_url = canonical_website_url(website_url)
     master_analytics = {
         key: value
@@ -101,12 +102,14 @@ def upsert_website(
         website = Website(
             website_url=canonical_url,
             domain=domain,
+            tld_domain=tld_domain,
             discovery_source=discovery_source or "manual",
         )
         db.add(website)
 
     website.website_url = canonical_url
     website.domain = domain
+    website.tld_domain = tld_domain
     website.master_website_id = master_website_id
     ensure_master_website_link(db, website)
     if favicon_url and not website.favicon_url:
@@ -179,12 +182,14 @@ def upsert_websites(
             website = Website(
                 website_url=canonical_url,
                 domain=domain,
+                tld_domain=extract_tld(domain),
                 discovery_source=discovery_source,
             )
             db.add(website)
             websites_by_domain[domain] = website
         website.website_url = canonical_url
         website.domain = domain
+        website.tld_domain = extract_tld(domain)
         website.master_website_id = master_ids_by_domain[domain]
         if website.discovery_source in {
             "manual",

@@ -255,6 +255,57 @@ def test_website_registry_page_filters_by_group(client):
     ]
 
 
+def test_registry_filters_sorts_and_returns_tld_domain(client):
+    with TestingSessionLocal() as db:
+        crawls = [
+            WebsiteCrawl(website_url="https://shop.example.co.uk/"),
+            WebsiteCrawl(website_url="https://example.com/"),
+        ]
+        db.add_all(crawls)
+        db.flush()
+        db.add_all(
+            [
+                Website(
+                    website_url="https://shop.example.co.uk/",
+                    domain="shop.example.co.uk",
+                    tld_domain="co.uk",
+                    discovery_source="manual",
+                    crawl_id=crawls[0].id,
+                ),
+                Website(
+                    website_url="https://example.com/",
+                    domain="example.com",
+                    tld_domain="com",
+                    discovery_source="manual",
+                    crawl_id=crawls[1].id,
+                ),
+            ]
+        )
+        db.commit()
+
+    filtered = client.get(
+        "/api/v1/websites/registry-page",
+        params={"tld_domain": "co.uk"},
+    )
+    sorted_response = client.get(
+        "/api/v1/websites/registry-page",
+        params={"sort_by": "tld_domain", "sort_direction": "ascending"},
+    )
+    facets = client.get("/api/v1/websites/registry-facets")
+
+    assert filtered.status_code == 200
+    assert [item["domain"] for item in filtered.json()["items"]] == [
+        "shop.example.co.uk"
+    ]
+    assert filtered.json()["items"][0]["tld_domain"] == "co.uk"
+    assert sorted_response.status_code == 200
+    assert [
+        item["tld_domain"] for item in sorted_response.json()["items"]
+    ] == ["co.uk", "com"]
+    assert facets.status_code == 200
+    assert facets.json()["tld_domains"] == ["co.uk", "com"]
+
+
 def test_website_services_can_be_replaced_and_are_returned_in_registry(client):
     with TestingSessionLocal() as db:
         website = Website(

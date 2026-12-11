@@ -10,7 +10,6 @@ from app.master_models import (
     MasterPageSpeedScan,
     MasterWebsite,
 )
-from app.credential_encryption import encrypt_credential
 from app.models import (
     PageSpeedScanJob,
     UserProviderCredential,
@@ -28,7 +27,7 @@ def _save_provider_key(provider: str) -> None:
             UserProviderCredential(
                 user_id=context.user_id,
                 provider=provider,
-                api_key_encrypted=encrypt_credential(f"test-{provider}-key"),
+                api_key=f"test-{provider}-key",
             )
         )
         db.commit()

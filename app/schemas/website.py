@@ -97,6 +97,7 @@ class WebsiteResponse(BaseModel):
     id: UUID
     website_url: str
     domain: str
+    tld_domain: str
     emails: list[str] = Field(default_factory=list)
     phones: list[str] = Field(default_factory=list)
     services: list[WebsiteServiceResponse] = Field(default_factory=list)
@@ -170,6 +171,7 @@ class WebsiteRegistryStatsResponse(BaseModel):
 class WebsiteRegistryFacetsResponse(BaseModel):
     categories: list[str]
     discovery_sources: list[str]
+    tld_domains: list[str]
     hypestat_countries: list[str]
     backlink_countries: list[str]
     audience_countries: list[str]

@@ -11,7 +11,6 @@ from sqlalchemy.pool import StaticPool
 
 from conftest import TestingSessionLocal, master_test_engine, test_engine
 from app.master_models import MasterBase
-from app.credential_encryption import encrypt_credential
 from app.models import (
     UserProviderCredential,
     Website,
@@ -146,14 +145,14 @@ def test_crawl_endpoint_queues_job_and_exposes_status(client, monkeypatch):
             UserProviderCredential(
                 user_id=user_id,
                 provider="hypestat",
-                api_key_encrypted=encrypt_credential("test-hypestat-key"),
+                api_key="test-hypestat-key",
             )
         )
         db.add(
             UserProviderCredential(
                 user_id=user_id,
                 provider="ahrefs",
-                api_key_encrypted=encrypt_credential("test-ahrefs-key"),
+                api_key="test-ahrefs-key",
             )
         )
         db.commit()
@@ -262,14 +261,14 @@ def test_batch_crawl_can_add_websites_to_an_existing_group(client, monkeypatch):
             UserProviderCredential(
                 user_id=user_id,
                 provider="hypestat",
-                api_key_encrypted=encrypt_credential("test-hypestat-key"),
+                api_key="test-hypestat-key",
             )
         )
         db.add(
             UserProviderCredential(
                 user_id=user_id,
                 provider="ahrefs",
-                api_key_encrypted=encrypt_credential("test-ahrefs-key"),
+                api_key="test-ahrefs-key",
             )
         )
         group = WebsiteGroup(name="Existing prospects")
@@ -448,14 +447,14 @@ def test_large_crawl_import_processes_urls_in_background_chunks(
             UserProviderCredential(
                 user_id=user_id,
                 provider="hypestat",
-                api_key_encrypted=encrypt_credential("test-hypestat-key"),
+                api_key="test-hypestat-key",
             )
         )
         db.add(
             UserProviderCredential(
                 user_id=user_id,
                 provider="ahrefs",
-                api_key_encrypted=encrypt_credential("test-ahrefs-key"),
+                api_key="test-ahrefs-key",
             )
         )
         db.commit()

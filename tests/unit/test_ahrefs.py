@@ -3,7 +3,6 @@ from datetime import datetime, timezone
 import httpx
 from sqlalchemy import select
 
-from app.credential_encryption import decrypt_credential, encrypt_credential
 from app.models import (
     UserProviderCredential,
     Website,
@@ -22,7 +21,7 @@ def _save_ahrefs_key() -> str:
             UserProviderCredential(
                 user_id=context.user_id,
                 provider="ahrefs",
-                api_key_encrypted=encrypt_credential(api_key),
+                api_key=api_key,
             )
         )
         db.commit()
@@ -49,7 +48,7 @@ def test_ahrefs_api_key_is_saved_without_being_returned(client):
             )
         )
         assert credential is not None
-        assert decrypt_credential(credential.api_key_encrypted) == api_key
+        assert credential.api_key == api_key
 
 
 def test_ahrefs_usage_returns_subscription_limits(client, monkeypatch):
