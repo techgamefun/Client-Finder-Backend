@@ -23,6 +23,7 @@ from app.main import app
 from app import models  # Ensure models are registered
 from app.config import settings
 from app.services import master_websites
+from app.services import website_analytics_index
 from app.services import crawl_storage
 from app.services.normalization import normalize_domain
 from app.tenant_context import TenantContext
@@ -207,6 +208,16 @@ def client(monkeypatch):
     MasterBase.metadata.create_all(bind=master_test_engine)
     monkeypatch.setattr(
         master_websites,
+        "get_master_session",
+        lambda: TestingMasterSessionLocal(),
+    )
+    monkeypatch.setattr(
+        website_analytics_index,
+        "SessionLocal",
+        TestingSessionLocal,
+    )
+    monkeypatch.setattr(
+        website_analytics_index,
         "get_master_session",
         lambda: TestingMasterSessionLocal(),
     )

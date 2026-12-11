@@ -253,4 +253,5 @@ def _persist_hypestat_profiles(
             website.master_website_id,
             "hypestat",
             profile,
+            tenant_db=db,
         )

@@ -442,6 +442,7 @@ def _persist_website_metrics(
         master_website_id,
         "ahrefs_metrics",
         {str(metric_id): metric_data},
+        tenant_db=db,
     )
     update_master_website_analytics(
         website.master_website_id,
@@ -451,6 +452,7 @@ def _persist_website_metrics(
             "license_url": values["domain_rating_license_url"],
             "fetched_at": fetched_at.isoformat(),
         },
+        tenant_db=db,
     )
     return _ahrefs_response(response_data)
 
@@ -478,6 +480,7 @@ def _persist_website_domain_rating(
             "license_url": license_url,
             "fetched_at": fetched_at.isoformat(),
         },
+        tenant_db=db,
     )
     return WebsiteAhrefsMetricsResponse(
         snapshot_date=fetched_at.date(),
@@ -756,6 +759,7 @@ def _persist_discovery_domain_ratings(
                         else None
                     ),
                 },
+                tenant_db=db,
             )
 
 

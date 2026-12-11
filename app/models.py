@@ -114,7 +114,6 @@ class User(Base):
         onupdate=func.now(),
         nullable=False,
     )
-
     __table_args__ = (
         CheckConstraint(
             "role IN ('admin', 'user')",
@@ -326,8 +325,6 @@ class UserPushPreferences(Base):
         onupdate=func.now(),
         nullable=False,
     )
-
-
 class UserPreferences(Base):
     __tablename__ = "user_preferences"
 
@@ -1231,6 +1228,96 @@ class Website(TenantOwnedMixin, Base):
             "organization_id",
             "created_at",
             "id",
+        ),
+    )
+
+
+class WebsiteAnalyticsIndex(Base):
+    __tablename__ = "website_analytics_indexes"
+
+    website_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("websites.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    organization_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    master_website_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        nullable=False,
+        index=True,
+    )
+    monthly_visits: Mapped[int | None] = mapped_column(Integer)
+    referring_domains: Mapped[int | None] = mapped_column(Integer)
+    global_rank: Mapped[int | None] = mapped_column(Integer)
+    country: Mapped[str | None] = mapped_column(String(100))
+    backlink_countries: Mapped[list[Any] | None] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql")
+    )
+    audience_countries: Mapped[list[Any] | None] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql")
+    )
+    ahrefs_domain_rating: Mapped[float | None] = mapped_column(Float)
+    latest_crawled_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    pagespeed_desktop_performance: Mapped[int | None] = mapped_column(Integer)
+    pagespeed_desktop_accessibility: Mapped[int | None] = mapped_column(Integer)
+    pagespeed_desktop_best_practices: Mapped[int | None] = mapped_column(Integer)
+    pagespeed_desktop_seo: Mapped[int | None] = mapped_column(Integer)
+    pagespeed_mobile_performance: Mapped[int | None] = mapped_column(Integer)
+    pagespeed_mobile_accessibility: Mapped[int | None] = mapped_column(Integer)
+    pagespeed_mobile_best_practices: Mapped[int | None] = mapped_column(Integer)
+    pagespeed_mobile_seo: Mapped[int | None] = mapped_column(Integer)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+    synced_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+
+    __table_args__ = (
+        Index(
+            "ix_website_analytics_indexes_org_monthly_visits",
+            "organization_id",
+            "monthly_visits",
+        ),
+        Index(
+            "ix_website_analytics_indexes_org_referring_domains",
+            "organization_id",
+            "referring_domains",
+        ),
+        Index(
+            "ix_website_analytics_indexes_org_global_rank",
+            "organization_id",
+            "global_rank",
+        ),
+        Index(
+            "ix_website_analytics_indexes_org_country",
+            "organization_id",
+            "country",
+        ),
+        Index(
+            "ix_website_analytics_indexes_org_ahrefs_rating",
+            "organization_id",
+            "ahrefs_domain_rating",
+        ),
+        Index(
+            "ix_website_analytics_indexes_org_pagespeed_desktop",
+            "organization_id",
+            "pagespeed_desktop_performance",
+        ),
+        Index(
+            "ix_website_analytics_indexes_org_pagespeed_mobile",
+            "organization_id",
+            "pagespeed_mobile_performance",
         ),
     )
 

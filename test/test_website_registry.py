@@ -6,7 +6,6 @@ import pytest
 from sqlalchemy import select, update
 
 from app.api import websites as websites_api
-from app.services import website_registry_query
 from conftest import (
     TestingMasterSessionLocal,
     TestingSessionLocal,
@@ -30,6 +29,7 @@ from app.models import (
     WebsiteGroup,
     WebsiteService,
 )
+from app.services.website_analytics_index import sync_website_analytics_indexes
 
 
 def _update_master_website(master_website_id, **values):
@@ -990,6 +990,14 @@ def test_website_registry_page_filters_and_paginates_on_the_backend(client):
         )
         db.commit()
 
+    with TestingSessionLocal() as db:
+        master_ids = db.scalars(
+                select(Website.master_website_id).where(
+                    Website.master_website_id.is_not(None)
+                )
+            ).all()
+        sync_website_analytics_indexes(master_ids)
+
     first_page = client.get(
         "/api/v1/websites/registry-page",
         params={
@@ -1246,13 +1254,7 @@ def test_default_registry_page_paginates_before_master_analytics(
             )
         db.commit()
 
-    filter_analytics_lookups = []
     page_analytics_lookups = []
-    monkeypatch.setattr(
-        website_registry_query,
-        "get_master_analytics_by_ids",
-        lambda ids: filter_analytics_lookups.append(list(ids)) or {},
-    )
     monkeypatch.setattr(
         websites_api,
         "get_master_registry_analytics_by_ids",
@@ -1270,7 +1272,6 @@ def test_default_registry_page_paginates_before_master_analytics(
         f"registry-page-{index}.example"
         for index in reversed(range(5, 30))
     ]
-    assert filter_analytics_lookups == []
     assert len(page_analytics_lookups) == 25
 
 

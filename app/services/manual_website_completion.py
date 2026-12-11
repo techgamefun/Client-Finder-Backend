@@ -151,6 +151,7 @@ def _complete_failed_website_crawl_manually(
             website.master_website_id,
             "site_topic",
             payload.website_topics,
+            tenant_db=db,
         )
         update_master_website_analytics(
             website.master_website_id,
@@ -166,6 +167,7 @@ def _complete_failed_website_crawl_manually(
                 "website_topics": payload.website_topics,
                 "language": payload.language,
             },
+            tenant_db=db,
         )
     except Exception:
         db.rollback()

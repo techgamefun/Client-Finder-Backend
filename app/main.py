@@ -18,6 +18,9 @@ from app.services.website_analytics_snapshots import (
     run_website_analytics_snapshot_worker,
 )
 from app.services.job_retention import run_job_retention_worker
+from app.services.website_analytics_index import (
+    backfill_website_analytics_indexes,
+)
 
 from app.api.auth import router as auth_router
 from app.api.media import router as media_router
@@ -140,6 +143,12 @@ async def lifespan(app: FastAPI):
         command.upgrade(alembic_cfg, "head")
         logging.getLogger().setLevel(logging.INFO)
         logger.info("Tenant database migrations completed.")
+        indexed_count = backfill_website_analytics_indexes()
+        if indexed_count:
+            logger.info(
+                "Backfilled analytics filter indexes for %s websites.",
+                indexed_count,
+            )
 
     http_client_pool = HTTPClientPool()
     app.state.http_client_pool = http_client_pool

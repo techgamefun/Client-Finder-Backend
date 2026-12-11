@@ -1385,8 +1385,7 @@ def update_website(
                 website.discovery_source = website.discovery_provider or "manual"
     for field, value in changes.items():
         setattr(website, field, value)
-    if website.master_website_id is None:
-        ensure_master_website_link(db, website)
+    ensure_master_website_link(db, website)
     try:
         db.commit()
     except IntegrityError as exc:
@@ -1402,6 +1401,7 @@ def update_website(
                 website.master_website_id,
                 field,
                 changes[field],
+                tenant_db=db,
             )
     crawl_job_status = _crawl_job_statuses(db, [website]).get(website.website_url)
     master_analytics = get_master_analytics_by_ids(

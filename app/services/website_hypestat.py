@@ -82,6 +82,7 @@ def _persist_hypestat_result(
         master_website_id,
         "hypestat",
         profile,
+        tenant_db=db,
     )
     db.commit()
     return profile

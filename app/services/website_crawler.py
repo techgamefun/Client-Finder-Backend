@@ -103,6 +103,7 @@ def _persist_crawl(
                     website.master_website_id,
                     "site_topic",
                     data.website_topics,
+                    tenant_db=db,
                 )
             update_master_website_analytics(
                 website.master_website_id,
@@ -118,6 +119,7 @@ def _persist_crawl(
                     "website_topics": data.website_topics,
                     "language": data.language,
                 },
+                tenant_db=db,
             )
             return crawl
         except IntegrityError:

@@ -18,6 +18,7 @@ from sqlalchemy import (
     or_,
     select,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session, selectinload
 
 from app.models import (
@@ -28,6 +29,7 @@ from app.models import (
     ExcludedDomain,
     ServiceType,
     Website,
+    WebsiteAnalyticsIndex,
     WebsiteGroup,
     WebsiteService,
 )
@@ -279,148 +281,6 @@ def _country_name(value: Any) -> str | None:
     return None
 
 
-def _master_sort_value(
-    sort_by: WebsiteSortKey,
-    website: Website,
-    analytics: dict[str, Any],
-) -> Any:
-    if sort_by == "crawled_at":
-        crawl = analytics.get("latest_crawl")
-        return crawl.get("crawled_at") if isinstance(crawl, dict) else None
-    profile_values = _profile_values(analytics)
-    if sort_by in profile_values:
-        value = profile_values[sort_by]
-        if sort_by in {
-            "hypestat_backlink_countries",
-            "hypestat_audience_countries",
-        }:
-            return json.dumps(value, sort_keys=True) if value is not None else None
-        return value
-    if sort_by == "ahrefs_domain_rating":
-        ahrefs = analytics.get("ahrefs")
-        return (
-            ahrefs.get("domain_rating")
-            if isinstance(ahrefs, dict)
-            else analytics.get("ahrefs_domain_rating")
-        )
-    if sort_by.startswith("pagespeed_"):
-        _, strategy, category = sort_by.split("_", maxsplit=2)
-        scan = analytics.get(f"pagespeed_{strategy}")
-        scores = scan.get("category_scores") if isinstance(scan, dict) else None
-        if isinstance(scores, dict):
-            return scores.get(category.replace("_", "-"))
-    return None
-
-
-def _master_filters_match(
-    website: Website,
-    analytics: dict[str, Any],
-    *,
-    search: str,
-    minimum_monthly_visits: float | None,
-    minimum_referring_domains: float | None,
-    maximum_global_rank: float | None,
-    pagespeed_strategy: str | None,
-    pagespeed_category: str | None,
-    minimum_pagespeed_score: int | None,
-    maximum_pagespeed_score: int | None,
-    minimum_ahrefs_domain_rating: float | None,
-    maximum_ahrefs_domain_rating: float | None,
-    hypestat_country: str | None,
-    backlink_country: str | None,
-    audience_country: str | None,
-) -> bool:
-    profile = _profile_values(analytics)
-    for key, threshold, comparison in (
-        ("hypestat_monthly_visits", minimum_monthly_visits, lambda v, t: v >= t),
-        (
-            "hypestat_referring_domains",
-            minimum_referring_domains,
-            lambda v, t: v >= t,
-        ),
-        ("hypestat_global_rank", maximum_global_rank, lambda v, t: v <= t),
-    ):
-        value = profile[key]
-        if threshold is not None and (
-            not isinstance(value, (int, float)) or not comparison(value, threshold)
-        ):
-            return False
-
-    if minimum_pagespeed_score is not None or maximum_pagespeed_score is not None:
-        scan = analytics.get(f"pagespeed_{pagespeed_strategy or 'desktop'}")
-        scores = scan.get("category_scores") if isinstance(scan, dict) else None
-        score = (
-            scores.get((pagespeed_category or "performance").replace("_", "-"))
-            if isinstance(scores, dict)
-            else None
-        )
-        if not isinstance(score, int):
-            return False
-        if minimum_pagespeed_score is not None and score < minimum_pagespeed_score:
-            return False
-        if maximum_pagespeed_score is not None and score > maximum_pagespeed_score:
-            return False
-
-    ahrefs_rating = _master_sort_value("ahrefs_domain_rating", website, analytics)
-    if minimum_ahrefs_domain_rating is not None and (
-        not isinstance(ahrefs_rating, (int, float))
-        or ahrefs_rating < minimum_ahrefs_domain_rating
-    ):
-        return False
-    if maximum_ahrefs_domain_rating is not None and (
-        not isinstance(ahrefs_rating, (int, float))
-        or ahrefs_rating > maximum_ahrefs_domain_rating
-    ):
-        return False
-
-    if hypestat_country and profile["hypestat_country"] != hypestat_country:
-        return False
-    if backlink_country and not any(
-        isinstance(item, dict) and item.get("country") == backlink_country
-        for item in (profile["hypestat_backlink_countries"] or [])
-    ):
-        return False
-    if audience_country and not any(
-        _country_name(item) == audience_country
-        for item in (profile["hypestat_audience_countries"] or [])
-    ):
-        return False
-
-    normalized_search = search.strip().casefold()
-    if normalized_search:
-        site = analytics.get("site")
-        site = site if isinstance(site, dict) else {}
-        values = (
-            website.website_url,
-            website.domain,
-            website.category,
-            website.page_type,
-            website.site_topic,
-            website.language,
-            website.discovery_source,
-            website.discovery_provider,
-            website.status,
-            analytics.get("category"),
-            analytics.get("page_type"),
-            analytics.get("site_topic"),
-            analytics.get("language"),
-            profile["hypestat_monthly_visits"],
-            profile["hypestat_referring_domains"],
-            profile["hypestat_global_rank"],
-            profile["hypestat_country"],
-            profile["hypestat_backlink_countries"],
-            profile["hypestat_audience_countries"],
-            site,
-        )
-        if not any(
-            normalized_search in str(value).casefold()
-            for value in values
-            if value is not None
-        ):
-            return False
-    return True
-
-
 def _tenant_sort_column(sort_by: WebsiteSortKey):
     if sort_by == "emails":
         return (
@@ -465,18 +325,176 @@ def _tenant_sort_column(sort_by: WebsiteSortKey):
     }.get(sort_by)
 
 
-def _normalized_sort_value(value: Any) -> Any:
-    if isinstance(value, str):
-        try:
-            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        except ValueError:
-            return value.casefold()
-        return (
-            parsed.replace(tzinfo=timezone.utc)
-            if parsed.tzinfo is None
-            else parsed.astimezone(timezone.utc)
+def _analytics_sort_column(sort_by: WebsiteSortKey):
+    columns = {
+        "crawled_at": WebsiteAnalyticsIndex.latest_crawled_at,
+        "hypestat_monthly_visits": WebsiteAnalyticsIndex.monthly_visits,
+        "hypestat_referring_domains": WebsiteAnalyticsIndex.referring_domains,
+        "hypestat_global_rank": WebsiteAnalyticsIndex.global_rank,
+        "hypestat_country": WebsiteAnalyticsIndex.country,
+        "hypestat_backlink_countries": cast(
+            WebsiteAnalyticsIndex.backlink_countries,
+            String,
+        ),
+        "hypestat_audience_countries": cast(
+            WebsiteAnalyticsIndex.audience_countries,
+            String,
+        ),
+        "ahrefs_domain_rating": WebsiteAnalyticsIndex.ahrefs_domain_rating,
+    }
+    if sort_by.startswith("pagespeed_"):
+        return getattr(
+            WebsiteAnalyticsIndex,
+            sort_by.replace("pagespeed_", "pagespeed_"),
         )
-    return value
+    return columns.get(sort_by)
+
+
+def _json_array_contains_country(
+    db: Session,
+    column,
+    value: str,
+    *,
+    object_key: str | None,
+) -> Any:
+    if db.get_bind().dialect.name == "sqlite":
+        elements = func.json_each(column).table_valued("value")
+        if object_key is None:
+            return exists(
+                select(literal(1))
+                .select_from(elements)
+                .where(elements.c.value == value)
+            )
+        return exists(
+            select(literal(1))
+            .select_from(elements)
+            .where(
+                func.json_extract(elements.c.value, f"$.{object_key}") == value
+            )
+        )
+
+    elements = func.jsonb_array_elements(column).table_valued("value")
+    if object_key is None:
+        return exists(
+            select(literal(1))
+            .select_from(elements)
+            .where(cast(elements.c.value, JSONB).as_string() == value)
+        )
+    return exists(
+        select(literal(1))
+        .select_from(elements)
+        .where(
+            cast(elements.c.value, JSONB)[object_key].as_string() == value
+        )
+    )
+
+
+def _analytics_filter_conditions(
+    db: Session,
+    *,
+    minimum_monthly_visits: float | None,
+    minimum_referring_domains: float | None,
+    maximum_global_rank: float | None,
+    pagespeed_strategy: str | None,
+    pagespeed_category: str | None,
+    minimum_pagespeed_score: int | None,
+    maximum_pagespeed_score: int | None,
+    minimum_ahrefs_domain_rating: float | None,
+    maximum_ahrefs_domain_rating: float | None,
+    hypestat_country: str | None,
+    backlink_country: str | None,
+    audience_country: str | None,
+) -> list[Any]:
+    conditions: list[Any] = []
+    if minimum_monthly_visits is not None:
+        conditions.append(
+            WebsiteAnalyticsIndex.monthly_visits >= minimum_monthly_visits
+        )
+    if minimum_referring_domains is not None:
+        conditions.append(
+            WebsiteAnalyticsIndex.referring_domains >= minimum_referring_domains
+        )
+    if maximum_global_rank is not None:
+        conditions.append(
+            WebsiteAnalyticsIndex.global_rank <= maximum_global_rank
+        )
+    if minimum_pagespeed_score is not None or maximum_pagespeed_score is not None:
+        score_column = getattr(
+            WebsiteAnalyticsIndex,
+            f"pagespeed_{pagespeed_strategy or 'desktop'}_{(pagespeed_category or 'performance').replace('-', '_')}",
+        )
+        if minimum_pagespeed_score is not None:
+            conditions.append(score_column >= minimum_pagespeed_score)
+        if maximum_pagespeed_score is not None:
+            conditions.append(score_column <= maximum_pagespeed_score)
+    if minimum_ahrefs_domain_rating is not None:
+        conditions.append(
+            WebsiteAnalyticsIndex.ahrefs_domain_rating
+            >= minimum_ahrefs_domain_rating
+        )
+    if maximum_ahrefs_domain_rating is not None:
+        conditions.append(
+            WebsiteAnalyticsIndex.ahrefs_domain_rating
+            <= maximum_ahrefs_domain_rating
+        )
+    if hypestat_country:
+        conditions.append(WebsiteAnalyticsIndex.country == hypestat_country)
+    if backlink_country:
+        conditions.append(
+            _json_array_contains_country(
+                db,
+                WebsiteAnalyticsIndex.backlink_countries,
+                backlink_country,
+                object_key="country",
+            )
+        )
+    if audience_country:
+        conditions.append(
+            _json_array_contains_country(
+                db,
+                WebsiteAnalyticsIndex.audience_countries,
+                audience_country,
+                object_key=None,
+            )
+            | _json_array_contains_country(
+                db,
+                WebsiteAnalyticsIndex.audience_countries,
+                audience_country,
+                object_key="country",
+            )
+        )
+    return conditions
+
+
+def _search_conditions(search: str) -> list[Any]:
+    normalized_search = search.strip().casefold()
+    if not normalized_search:
+        return []
+    pattern = f"%{normalized_search}%"
+    return [
+        or_(
+            func.lower(Website.website_url).contains(pattern),
+            func.lower(Website.domain).contains(pattern),
+            func.lower(func.coalesce(Website.category, "")).contains(pattern),
+            func.lower(func.coalesce(Website.page_type, "")).contains(pattern),
+            func.lower(cast(Website.site_topic, String)).contains(pattern),
+            func.lower(func.coalesce(Website.language, "")).contains(pattern),
+            func.lower(Website.discovery_source).contains(pattern),
+            func.lower(func.coalesce(Website.discovery_provider, "")).contains(
+                pattern
+            ),
+            func.lower(Website.status).contains(pattern),
+            func.lower(func.coalesce(WebsiteAnalyticsIndex.country, "")).contains(
+                pattern
+            ),
+            func.lower(
+                cast(WebsiteAnalyticsIndex.backlink_countries, String)
+            ).contains(pattern),
+            func.lower(
+                cast(WebsiteAnalyticsIndex.audience_countries, String)
+            ).contains(pattern),
+        )
+    ]
 
 
 def _encode_registry_cursor(website: Website) -> str:
@@ -640,29 +658,34 @@ def get_website_registry_page(
             next_cursor,
         )
 
-    tenant_sort = _tenant_sort_column(sort_by) if sort_by is not None else None
-    if tenant_sort is None:
-        query = select(Website, literal(None).label("tenant_sort_value"))
-    else:
-        query = select(Website, tenant_sort.label("tenant_sort_value"))
-    query = query.where(*conditions)
-    rows = db.execute(query).all()
-    analytics_by_id = get_master_analytics_by_ids(
-        website.master_website_id
-        for website, _ in rows
-        if website.master_website_id is not None
-    )
-    candidates: list[tuple[Website, dict[str, Any], Any]] = []
-    for website, tenant_sort_value in rows:
-        analytics = (
-            analytics_by_id.get(website.master_website_id, {})
-            if website.master_website_id is not None
-            else {}
+    analytics_required = (
+        bool(search.strip())
+        or sort_by in {
+            "crawled_at",
+            "hypestat_monthly_visits",
+            "hypestat_referring_domains",
+            "hypestat_global_rank",
+            "hypestat_country",
+            "hypestat_backlink_countries",
+            "hypestat_audience_countries",
+            "ahrefs_domain_rating",
+        }
+        or (sort_by is not None and sort_by.startswith("pagespeed_"))
+        or any(
+            value is not None
+            for value in master_filter_values
         )
-        if not _master_filters_match(
-            website,
-            analytics,
-            search=search,
+    )
+    query = select(Website).options(*page_load_options)
+    if analytics_required:
+        query = query.outerjoin(
+            WebsiteAnalyticsIndex,
+            WebsiteAnalyticsIndex.website_id == Website.id,
+        )
+    query = query.where(*conditions)
+    query = query.where(
+        *_analytics_filter_conditions(
+            db,
             minimum_monthly_visits=minimum_monthly_visits,
             minimum_referring_domains=minimum_referring_domains,
             maximum_global_rank=maximum_global_rank,
@@ -675,76 +698,65 @@ def get_website_registry_page(
             hypestat_country=hypestat_country,
             backlink_country=backlink_country,
             audience_country=audience_country,
-        ):
-            continue
-        candidates.append((website, analytics, tenant_sort_value))
+        )
+    )
+    query = query.where(*_search_conditions(search))
+
+    total_count: int | None = None
+    if include_counts:
+        count_query = select(func.count(Website.id))
+        if analytics_required:
+            count_query = count_query.select_from(Website).outerjoin(
+                WebsiteAnalyticsIndex,
+                WebsiteAnalyticsIndex.website_id == Website.id,
+            )
+        else:
+            count_query = count_query.select_from(Website)
+        count_query = count_query.where(*conditions)
+        count_query = count_query.where(
+            *_analytics_filter_conditions(
+                db,
+                minimum_monthly_visits=minimum_monthly_visits,
+                minimum_referring_domains=minimum_referring_domains,
+                maximum_global_rank=maximum_global_rank,
+                pagespeed_strategy=pagespeed_strategy,
+                pagespeed_category=pagespeed_category,
+                minimum_pagespeed_score=minimum_pagespeed_score,
+                maximum_pagespeed_score=maximum_pagespeed_score,
+                minimum_ahrefs_domain_rating=minimum_ahrefs_domain_rating,
+                maximum_ahrefs_domain_rating=maximum_ahrefs_domain_rating,
+                hypestat_country=hypestat_country,
+                backlink_country=backlink_country,
+                audience_country=audience_country,
+            )
+        )
+        count_query = count_query.where(*_search_conditions(search))
+        total_count = db.scalar(count_query) or 0
+        last_offset = max(0, ((total_count - 1) // limit) * limit)
+        offset = min(offset, last_offset)
 
     if sort_by is None:
-        candidates.sort(
-            key=lambda row: (row[0].created_at, str(row[0].id)),
-            reverse=True,
-        )
+        query = query.order_by(Website.created_at.desc(), Website.id.desc())
     else:
-        def sort_value(row: tuple[Website, dict[str, Any], Any]) -> Any:
-            value = (
-                _master_sort_value(sort_by, row[0], row[1])
-                if sort_by in {
-                    "crawled_at",
-                    "hypestat_monthly_visits",
-                    "hypestat_referring_domains",
-                    "hypestat_global_rank",
-                    "hypestat_country",
-                    "hypestat_backlink_countries",
-                    "hypestat_audience_countries",
-                    "ahrefs_domain_rating",
-                }
-                or sort_by.startswith("pagespeed_")
-                else row[2]
-            )
-            normalized = _normalized_sort_value(value)
-            return normalized is None, normalized
-
-        candidates.sort(key=lambda row: str(row[0].id), reverse=True)
-        candidates.sort(
-            key=sort_value,
-            reverse=sort_direction == "descending",
+        analytics_sort = _analytics_sort_column(sort_by)
+        tenant_sort = _tenant_sort_column(sort_by)
+        sort_column = analytics_sort if analytics_sort is not None else tenant_sort
+        if sort_column is None:
+            raise ValueError(f"Unsupported website sort key: {sort_by}")
+        sort_direction_expression = (
+            sort_column.desc() if sort_direction == "descending" else sort_column.asc()
         )
-        candidates.sort(
-            key=lambda row: (
-                _master_sort_value(sort_by, row[0], row[1])
-                if sort_by in {
-                    "crawled_at",
-                    "hypestat_monthly_visits",
-                    "hypestat_referring_domains",
-                    "hypestat_global_rank",
-                    "hypestat_country",
-                    "hypestat_backlink_countries",
-                    "hypestat_audience_countries",
-                    "ahrefs_domain_rating",
-                }
-                or sort_by.startswith("pagespeed_")
-                else row[2]
-            )
-            is None
+        query = query.order_by(
+            case((sort_column.is_(None), 1), else_=0).asc(),
+            sort_direction_expression,
+            Website.id.desc(),
         )
 
-    total_count = len(candidates)
-    last_offset = max(0, ((total_count - 1) // limit) * limit)
-    offset = min(offset, last_offset)
-    page_candidates = candidates[offset : offset + limit]
-    has_more = offset + len(page_candidates) < total_count
-    page_ids = [row[0].id for row in page_candidates]
-    if not page_ids:
-        return [], total_count, False, indexed_count, website_count, None
-
-    page_websites = db.scalars(
-        select(Website)
-        .options(*page_load_options)
-        .where(Website.id.in_(page_ids))
-    ).all()
-    websites_by_id = {website.id: website for website in page_websites}
+    page_websites = db.scalars(query.offset(offset).limit(limit + 1)).all()
+    has_more = len(page_websites) > limit
+    page_websites = page_websites[:limit]
     return (
-        [websites_by_id[website_id] for website_id in page_ids],
+        page_websites,
         total_count,
         has_more,
         indexed_count,

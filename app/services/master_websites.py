@@ -1097,6 +1097,11 @@ def ensure_master_website_link(db: Session, website: Website) -> UUID:
             website.website_url,
         )
         db.flush()
+    from app.services.website_analytics_index import (
+        ensure_website_analytics_indexes,
+    )
+
+    ensure_website_analytics_indexes(db, [website])
     return website.master_website_id
 
 
@@ -1298,6 +1303,8 @@ def update_master_website_analytics(
     master_website_id: UUID,
     key: str,
     value: object,
+    *,
+    tenant_db: Session | None = None,
 ) -> None:
     db = get_master_session()
     try:
@@ -1306,6 +1313,26 @@ def update_master_website_analytics(
             raise LookupError(f"Master website {master_website_id} does not exist.")
         _apply_analytics(db, website, {key: value})
         db.commit()
+        if key in {
+            "ahrefs",
+            "ahrefs_metrics",
+            "ahrefs_domain_rating",
+            "crawl",
+            "crawls",
+            "latest_crawl",
+            "hypestat",
+            "pagespeed_desktop",
+            "pagespeed_mobile",
+            "pagespeed_scans",
+        }:
+            from app.services.website_analytics_index import (
+                sync_website_analytics_indexes,
+            )
+
+            sync_website_analytics_indexes(
+                [master_website_id],
+                db=tenant_db,
+            )
     except Exception:
         db.rollback()
         raise

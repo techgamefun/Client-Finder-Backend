@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.models import Website
 from app.services.normalization import normalize_domain
 from app.services.master_websites import (
+    ensure_master_website_link,
     get_or_create_master_website,
     get_or_create_master_websites,
 )
@@ -107,6 +108,7 @@ def upsert_website(
     website.website_url = canonical_url
     website.domain = domain
     website.master_website_id = master_website_id
+    ensure_master_website_link(db, website)
     if favicon_url and not website.favicon_url:
         website.favicon_url = favicon_url
     if language and not website.language:
@@ -195,6 +197,11 @@ def upsert_websites(
         result.append(website)
 
     db.flush()
+    from app.services.website_analytics_index import (
+        ensure_website_analytics_indexes,
+    )
+
+    ensure_website_analytics_indexes(db, result)
     return result
 
 
