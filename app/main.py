@@ -1,3 +1,4 @@
+import asyncio
 import logging
 
 from contextlib import asynccontextmanager
@@ -56,6 +57,22 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 PRE_CUTOVER_TENANT_REVISION = "d9e2f6a1c4b8"
 TENANT_ANALYTICS_CUTOVER_REVISION = "f7e2a6c4b8d1"
+
+
+async def _backfill_website_analytics_indexes_in_background() -> None:
+    logger.info("Starting website analytics filter index backfill.")
+    try:
+        indexed_count = await asyncio.to_thread(
+            backfill_website_analytics_indexes
+        )
+    except Exception:
+        logger.exception("Website analytics filter index backfill failed.")
+        return
+    if indexed_count:
+        logger.info(
+            "Backfilled analytics filter indexes for %s websites.",
+            indexed_count,
+        )
 
 
 def _revision_is_at_or_after(
@@ -135,12 +152,10 @@ async def lifespan(app: FastAPI):
         command.upgrade(alembic_cfg, "head")
         logging.getLogger().setLevel(logging.INFO)
         logger.info("Tenant database migrations completed.")
-        indexed_count = backfill_website_analytics_indexes()
-        if indexed_count:
-            logger.info(
-                "Backfilled analytics filter indexes for %s websites.",
-                indexed_count,
-            )
+        asyncio.create_task(
+            _backfill_website_analytics_indexes_in_background(),
+            name="website-analytics-index-backfill",
+        )
 
     http_client_pool = HTTPClientPool()
     app.state.http_client_pool = http_client_pool
