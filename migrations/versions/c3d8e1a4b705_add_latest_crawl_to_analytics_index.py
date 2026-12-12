@@ -18,11 +18,29 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    op.add_column(
-        "website_analytics_indexes",
-        sa.Column("latest_crawled_at", sa.DateTime(timezone=True)),
-    )
+    bind = op.get_bind()
+    columns = {
+        column["name"]
+        for column in sa.inspect(bind).get_columns(
+            "website_analytics_indexes"
+        )
+    }
+
+    if "latest_crawled_at" not in columns:
+        op.add_column(
+            "website_analytics_indexes",
+            sa.Column("latest_crawled_at", sa.DateTime(timezone=True)),
+        )
 
 
 def downgrade() -> None:
-    op.drop_column("website_analytics_indexes", "latest_crawled_at")
+    bind = op.get_bind()
+    columns = {
+        column["name"]
+        for column in sa.inspect(bind).get_columns(
+            "website_analytics_indexes"
+        )
+    }
+
+    if "latest_crawled_at" in columns:
+        op.drop_column("website_analytics_indexes", "latest_crawled_at")
