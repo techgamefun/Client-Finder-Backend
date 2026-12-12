@@ -978,16 +978,35 @@ def get_master_registry_analytics_by_ids(
         MasterAhrefsMetric,
         ranked_ahrefs_metrics,
     )
+    ranked_corpus_words = (
+        select(
+            MasterCorpusWord.master_website_id.label("master_website_id"),
+            MasterCorpusWord.word.label("word"),
+            func.row_number()
+            .over(
+                partition_by=MasterCorpusWord.master_website_id,
+                order_by=(
+                    MasterCorpusWord.score.desc(),
+                    MasterCorpusWord.word,
+                ),
+            )
+            .label("row_number"),
+        )
+        .where(MasterCorpusWord.master_website_id.in_(ids))
+        .subquery()
+    )
 
     db = get_master_session()
     try:
         statement = (
             select(
                 MasterWebsite,
-                MasterHypeStatProfile.raw_payload,
+                MasterHypeStatProfile,
                 latest_crawl,
                 latest_pagespeed_scan,
                 latest_ahrefs_metric,
+                MasterCorpusAnalysis,
+                ranked_corpus_words.c.word,
             )
             .outerjoin(
                 MasterHypeStatProfile,
@@ -1014,12 +1033,40 @@ def get_master_registry_analytics_by_ids(
                     ranked_ahrefs_metrics.c.row_number == 1,
                 ),
             )
+            .outerjoin(
+                MasterCorpusAnalysis,
+                and_(
+                    MasterCorpusAnalysis.master_website_id
+                    == MasterWebsite.id,
+                    MasterCorpusAnalysis.algorithm_version == 2,
+                    MasterCorpusAnalysis.source_crawled_at
+                    == latest_crawl.crawled_at,
+                ),
+            )
+            .outerjoin(
+                ranked_corpus_words,
+                and_(
+                    ranked_corpus_words.c.master_website_id
+                    == MasterCorpusAnalysis.master_website_id,
+                    ranked_corpus_words.c.row_number <= 5,
+                ),
+            )
             .where(MasterWebsite.id.in_(ids))
+            .order_by(
+                MasterWebsite.id,
+                ranked_corpus_words.c.row_number,
+            )
         )
         result: dict[UUID, dict[str, object]] = {}
-        for website, hypestat_payload, crawl, scan, ahrefs_metric in db.execute(
-            statement
-        ):
+        for (
+            website,
+            hypestat_profile,
+            crawl,
+            scan,
+            ahrefs_metric,
+            corpus_analysis,
+            corpus_word,
+        ) in db.execute(statement):
             data = result.get(website.id)
             if data is None:
                 site_data: dict[str, object] = {
@@ -1045,10 +1092,24 @@ def get_master_registry_analytics_by_ids(
                     **site_data,
                     "site": deepcopy(site_data),
                 }
-                if hypestat_payload is not None:
-                    data["hypestat"] = {"payload": deepcopy(hypestat_payload)}
                 result[website.id] = data
 
+            if hypestat_profile is not None:
+                data["hypestat"] = {
+                    "payload": deepcopy(hypestat_profile.raw_payload),
+                }
+                data["hypestat_summary"] = {
+                    "monthly_visits": hypestat_profile.monthly_visits,
+                    "referring_domains": hypestat_profile.referring_domains,
+                    "global_rank": hypestat_profile.global_rank,
+                    "country": hypestat_profile.country,
+                    "backlink_countries": (
+                        deepcopy(hypestat_profile.backlink_countries) or []
+                    ),
+                    "audience_countries": (
+                        deepcopy(hypestat_profile.audience_countries) or []
+                    ),
+                }
             if crawl is not None:
                 data["latest_crawl"] = _crawl_data(crawl)
             if scan is not None:
@@ -1062,6 +1123,15 @@ def get_master_registry_analytics_by_ids(
                     "license_url": ahrefs_metric.license_url,
                     "fetched_at": _iso(ahrefs_metric.fetched_at),
                 }
+            if corpus_analysis is not None:
+                data.setdefault("keywords", [])
+                keywords = data["keywords"]
+                if (
+                    isinstance(keywords, list)
+                    and corpus_word is not None
+                    and corpus_word not in keywords
+                ):
+                    keywords.append(corpus_word)
         return result
     finally:
         db.close()

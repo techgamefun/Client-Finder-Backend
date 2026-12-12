@@ -272,6 +272,7 @@ def test_registry_filters_sorts_and_returns_tld_domain(client):
                     domain="shop.example.co.uk",
                     tld_domain="co.uk",
                     discovery_source="manual",
+                    language="en",
                     crawl_id=crawls[0].id,
                 ),
                 Website(
@@ -279,6 +280,7 @@ def test_registry_filters_sorts_and_returns_tld_domain(client):
                     domain="example.com",
                     tld_domain="com",
                     discovery_source="manual",
+                    language="fr",
                     crawl_id=crawls[1].id,
                 ),
             ]
@@ -288,6 +290,10 @@ def test_registry_filters_sorts_and_returns_tld_domain(client):
     filtered = client.get(
         "/api/v1/websites/registry-page",
         params={"tld_domain": "co.uk"},
+    )
+    filtered_by_language = client.get(
+        "/api/v1/websites/registry-page",
+        params={"language": "EN"},
     )
     sorted_response = client.get(
         "/api/v1/websites/registry-page",
@@ -300,12 +306,17 @@ def test_registry_filters_sorts_and_returns_tld_domain(client):
         "shop.example.co.uk"
     ]
     assert filtered.json()["items"][0]["tld_domain"] == "co.uk"
+    assert filtered_by_language.status_code == 200
+    assert [
+        item["domain"] for item in filtered_by_language.json()["items"]
+    ] == ["shop.example.co.uk"]
     assert sorted_response.status_code == 200
     assert [
         item["tld_domain"] for item in sorted_response.json()["items"]
     ] == ["co.uk", "com"]
     assert facets.status_code == 200
     assert facets.json()["tld_domains"] == ["co.uk", "com"]
+    assert facets.json()["languages"] == ["en", "fr"]
 
 
 def test_registry_sorts_by_primary_keyword_and_keeps_missing_last(client):

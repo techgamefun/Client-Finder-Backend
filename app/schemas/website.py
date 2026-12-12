@@ -186,6 +186,7 @@ class WebsiteRegistryFacetsResponse(BaseModel):
     content_tags: list[ContentTag]
     discovery_sources: list[str]
     tld_domains: list[str]
+    languages: list[str]
     hypestat_countries: list[str]
     backlink_countries: list[str]
     audience_countries: list[str]

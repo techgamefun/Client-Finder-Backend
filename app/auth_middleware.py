@@ -27,6 +27,18 @@ from app.tenant_context import (
 
 
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+PLATFORM_ADMIN_TENANT_API_PREFIXES = (
+    "/api/v1/discovery",
+    "/api/v1/excluded-domains",
+    "/api/v1/email-suppressions",
+    "/api/v1/gmail",
+    "/api/v1/overview",
+    "/api/v1/websites",
+    "/api/v1/crawler",
+    "/api/v1/pagespeed",
+    "/api/v1/orgs",
+    "/api/v1/queue",
+)
 logger = logging.getLogger(__name__)
 
 
@@ -115,7 +127,26 @@ async def authenticate_request(request: Request, call_next):
                     "job" in part.casefold()
                     for part in path_parts
                 )
-                if (
+                is_platform_admin_tenant_api = (
+                    context is not None
+                    and context.is_platform_admin
+                    and any(
+                        path == prefix
+                        or path.startswith(f"{prefix}/")
+                        for prefix in PLATFORM_ADMIN_TENANT_API_PREFIXES
+                    )
+                )
+                if is_platform_admin_tenant_api:
+                    response = JSONResponse(
+                        status_code=403,
+                        content={
+                            "detail": (
+                                "Platform administrators cannot access "
+                                "tenant features."
+                            ),
+                        },
+                    )
+                elif (
                     is_api_request
                     and is_job_visibility_path
                     and context is not None

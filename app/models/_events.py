@@ -63,6 +63,8 @@ _ORG_ID_MODELS = (
 
 @event.listens_for(Session, "do_orm_execute")
 def _scope_tenant_queries(execute_state: Any) -> None:
+    if execute_state.execution_options.get("platform_admin_unscoped"):
+        return
     context = get_tenant_context() or execute_state.session.info.get(
         "tenant_context"
     )

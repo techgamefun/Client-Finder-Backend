@@ -168,6 +168,7 @@ def _tenant_conditions(
     content_rating: str | None,
     content_tags: list[str],
     category: str | None,
+    language: str | None,
     discovery_source: str | None,
     tld_domain: str,
     service_type: str,
@@ -191,6 +192,11 @@ def _tenant_conditions(
         conditions.append(func.json_array_length(Website.site_topic) == 0)
     elif category:
         conditions.append(_array_has_string(db, Website.site_topic, category))
+    if language:
+        conditions.append(
+            func.lower(func.trim(func.coalesce(Website.language, "")))
+            == language.strip().casefold()
+        )
     if discovery_source:
         conditions.append(
             or_(
@@ -569,6 +575,7 @@ def get_website_registry_page(
     content_rating: str | None,
     content_tags: list[str],
     category: str | None,
+    language: str | None,
     discovery_source: str | None,
     tld_domain: str,
     minimum_monthly_visits: float | None,
@@ -601,6 +608,7 @@ def get_website_registry_page(
         content_rating=content_rating,
         content_tags=content_tags,
         category=category,
+        language=language,
         discovery_source=discovery_source,
         tld_domain=tld_domain,
         service_type=service_type,
@@ -817,6 +825,7 @@ def get_website_registry_facets(db: Session) -> dict[str, list[str]]:
             Website.discovery_source,
             Website.discovery_provider,
             Website.tld_domain,
+            Website.language,
             Website.master_website_id,
         )
         .where(
@@ -826,7 +835,7 @@ def get_website_registry_facets(db: Session) -> dict[str, list[str]]:
     ).all()
     analytics_by_id = get_master_analytics_by_ids(
         master_id
-        for _, _, _, _, _, _, master_id in rows
+        for *_, master_id in rows
         if master_id is not None
     )
     categories: set[str] = set()
@@ -836,7 +845,17 @@ def get_website_registry_facets(db: Session) -> dict[str, list[str]]:
     hypestat_countries: set[str] = set()
     backlink_countries: set[str] = set()
     audience_countries: set[str] = set()
-    for _, site_topic, tags, source, provider, tld_domain, master_id in rows:
+    languages: set[str] = set()
+    for (
+        _,
+        site_topic,
+        tags,
+        source,
+        provider,
+        tld_domain,
+        language,
+        master_id,
+    ) in rows:
         categories.update(site_topic or ["unclassified"])
         content_tags.update(tags or [])
         discovery_sources.add(source)
@@ -844,6 +863,8 @@ def get_website_registry_facets(db: Session) -> dict[str, list[str]]:
             discovery_sources.add(provider)
         if tld_domain:
             tld_domains.add(tld_domain)
+        if language and language.strip():
+            languages.add(language.strip())
         analytics = (
             analytics_by_id.get(master_id, {}) if master_id is not None else {}
         )
@@ -864,6 +885,7 @@ def get_website_registry_facets(db: Session) -> dict[str, list[str]]:
         "content_tags": sorted(content_tags),
         "discovery_sources": sorted(discovery_sources),
         "tld_domains": sorted(tld_domains),
+        "languages": sorted(languages, key=str.casefold),
         "hypestat_countries": sorted(hypestat_countries),
         "backlink_countries": sorted(backlink_countries),
         "audience_countries": sorted(audience_countries),
