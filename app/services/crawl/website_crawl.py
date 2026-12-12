@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models import Website
+from app.schemas.content import ContentRating, ContentTag
 from app.schemas.website_crawl import CrawlPageClassification
 from app.services.contact_import import add_crawl_contacts
 from app.services.crawl.crawl_storage import (
@@ -31,6 +32,8 @@ class CrawlData(BaseModel):
     website_url: str
     site_type: str | None = None
     website_topics: list[str] = Field(default_factory=list)
+    content_rating: ContentRating | None = None
+    content_tags: list[ContentTag] = Field(default_factory=list)
     language: str | None = None
     home_page_url: str | None = None
     home_content: str | None = None
@@ -78,6 +81,12 @@ def _persist_crawl(
             add_crawl_contacts(website, data.emails, data.phones)
             if data.website_topics and not website.site_topic:
                 website.site_topic = data.website_topics
+            if (
+                data.content_rating is not None
+                and not website.content_classification_manual
+            ):
+                website.content_rating = data.content_rating
+                website.content_tags = data.content_tags
             db.flush()
             crawl = SimpleNamespace(
                 organization_id=website.organization_id,
@@ -105,6 +114,19 @@ def _persist_crawl(
                     data.website_topics,
                     tenant_db=db,
                 )
+            if data.content_rating is not None:
+                update_master_website_analytics(
+                    website.master_website_id,
+                    "content_rating",
+                    data.content_rating,
+                    tenant_db=db,
+                )
+                update_master_website_analytics(
+                    website.master_website_id,
+                    "content_tags",
+                    data.content_tags,
+                    tenant_db=db,
+                )
             update_master_website_analytics(
                 website.master_website_id,
                 "crawl",
@@ -117,6 +139,8 @@ def _persist_crawl(
                     "schema_version": crawl.page_data_schema_version,
                     "site_type": data.site_type,
                     "website_topics": data.website_topics,
+                    "content_rating": data.content_rating,
+                    "content_tags": data.content_tags,
                     "language": data.language,
                 },
                 tenant_db=db,

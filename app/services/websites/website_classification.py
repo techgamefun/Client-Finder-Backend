@@ -107,7 +107,14 @@ def _queue_unclassified_classifications(
     eligible = [
         website
         for website in websites
-        if not website.page_type or not website.site_topic
+        if (
+            not website.page_type
+            or not website.site_topic
+            or (
+                website.content_rating is None
+                and not website.content_classification_manual
+            )
+        )
     ]
     if not eligible:
         return WebsiteReclassificationBatchResponse(

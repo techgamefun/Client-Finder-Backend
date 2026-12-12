@@ -14,6 +14,7 @@ from pydantic import (
 )
 
 from app.schemas.pagespeed import PageSpeedScanSummary
+from app.schemas.content import ContentRating, ContentTag
 from app.schemas.website_crawl import (
     CrawlPageClassification,
     WebsiteCrawlResponse,
@@ -123,6 +124,9 @@ class WebsiteResponse(BaseModel):
     ] | None
     category: str | None
     page_type: str | None
+    content_rating: ContentRating | None
+    content_tags: list[ContentTag]
+    content_classification_manual: bool
     site_topic: list[str]
     language: str | None
     status: Literal[
@@ -179,6 +183,7 @@ class WebsiteRegistryStatsResponse(BaseModel):
 
 class WebsiteRegistryFacetsResponse(BaseModel):
     categories: list[str]
+    content_tags: list[ContentTag]
     discovery_sources: list[str]
     tld_domains: list[str]
     hypestat_countries: list[str]
@@ -559,6 +564,8 @@ class WebsiteUpdate(BaseModel):
         "media",
         "other",
     ] | None = None
+    content_rating: ContentRating | None = None
+    content_tags: list[ContentTag] | None = Field(default=None, max_length=20)
     site_topic: list[str] | None = Field(default=None, max_length=20)
     language: str | None = Field(default=None, max_length=35)
 
@@ -577,6 +584,16 @@ class WebsiteUpdate(BaseModel):
                 if topic.strip()
             )
         )
+
+    @field_validator("content_tags")
+    @classmethod
+    def normalize_content_tags(
+        cls,
+        tags: list[ContentTag] | None,
+    ) -> list[ContentTag] | None:
+        if tags is None:
+            return None
+        return list(dict.fromkeys(tags))
 
     @field_validator("language")
     @classmethod

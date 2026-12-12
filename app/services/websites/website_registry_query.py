@@ -41,6 +41,8 @@ WebsiteSortKey = Literal[
     "emails",
     "keywords",
     "website_type",
+    "content_rating",
+    "content_tags",
     "site_topic",
     "service",
     "service_price",
@@ -163,6 +165,8 @@ def _tenant_conditions(
     group_id: UUID | None,
     status: str | None,
     page_type: str | None,
+    content_rating: str | None,
+    content_tags: list[str],
     category: str | None,
     discovery_source: str | None,
     tld_domain: str,
@@ -179,6 +183,10 @@ def _tenant_conditions(
         conditions.append(Website.status == status)
     if page_type:
         conditions.append(Website.page_type == page_type)
+    if content_rating:
+        conditions.append(Website.content_rating == content_rating)
+    for content_tag in content_tags:
+        conditions.append(_array_has_string(db, Website.content_tags, content_tag))
     if category == "unclassified":
         conditions.append(func.json_array_length(Website.site_topic) == 0)
     elif category:
@@ -327,6 +335,8 @@ def _tenant_sort_column(sort_by: WebsiteSortKey):
         "website": Website.domain,
         "tld_domain": Website.tld_domain,
         "website_type": Website.page_type,
+        "content_rating": Website.content_rating,
+        "content_tags": cast(Website.content_tags, String),
         "site_topic": cast(Website.site_topic, String),
         "language": Website.language,
     }.get(sort_by)
@@ -492,6 +502,8 @@ def _search_conditions(search: str) -> list[Any]:
             func.lower(Website.tld_domain).contains(pattern),
             func.lower(func.coalesce(Website.category, "")).contains(pattern),
             func.lower(func.coalesce(Website.page_type, "")).contains(pattern),
+            func.lower(func.coalesce(Website.content_rating, "")).contains(pattern),
+            func.lower(cast(Website.content_tags, String)).contains(pattern),
             func.lower(cast(Website.site_topic, String)).contains(pattern),
             func.lower(func.coalesce(Website.language, "")).contains(pattern),
             func.lower(Website.discovery_source).contains(pattern),
@@ -554,6 +566,8 @@ def get_website_registry_page(
     group_id: UUID | None,
     status: str | None,
     page_type: str | None,
+    content_rating: str | None,
+    content_tags: list[str],
     category: str | None,
     discovery_source: str | None,
     tld_domain: str,
@@ -584,6 +598,8 @@ def get_website_registry_page(
         group_id=group_id,
         status=status,
         page_type=page_type,
+        content_rating=content_rating,
+        content_tags=content_tags,
         category=category,
         discovery_source=discovery_source,
         tld_domain=tld_domain,
@@ -797,6 +813,7 @@ def get_website_registry_facets(db: Session) -> dict[str, list[str]]:
         select(
             Website.id,
             Website.site_topic,
+            Website.content_tags,
             Website.discovery_source,
             Website.discovery_provider,
             Website.tld_domain,
@@ -808,16 +825,20 @@ def get_website_registry_facets(db: Session) -> dict[str, list[str]]:
         )
     ).all()
     analytics_by_id = get_master_analytics_by_ids(
-        master_id for _, _, _, _, _, master_id in rows if master_id is not None
+        master_id
+        for _, _, _, _, _, _, master_id in rows
+        if master_id is not None
     )
     categories: set[str] = set()
+    content_tags: set[str] = set()
     discovery_sources: set[str] = set()
     tld_domains: set[str] = set()
     hypestat_countries: set[str] = set()
     backlink_countries: set[str] = set()
     audience_countries: set[str] = set()
-    for _, site_topic, source, provider, tld_domain, master_id in rows:
+    for _, site_topic, tags, source, provider, tld_domain, master_id in rows:
         categories.update(site_topic or ["unclassified"])
+        content_tags.update(tags or [])
         discovery_sources.add(source)
         if provider:
             discovery_sources.add(provider)
@@ -840,6 +861,7 @@ def get_website_registry_facets(db: Session) -> dict[str, list[str]]:
 
     return {
         "categories": sorted(categories),
+        "content_tags": sorted(content_tags),
         "discovery_sources": sorted(discovery_sources),
         "tld_domains": sorted(tld_domains),
         "hypestat_countries": sorted(hypestat_countries),

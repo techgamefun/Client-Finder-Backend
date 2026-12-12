@@ -115,6 +115,9 @@ def _link_test_websites_and_crawls(session, _flush_context, _instances):
             for field in (
                 "category",
                 "page_type",
+                "content_rating",
+                "content_tags",
+                "content_classification_manual",
                 "language",
                 "favicon_url",
                 "ahrefs_domain_rating",

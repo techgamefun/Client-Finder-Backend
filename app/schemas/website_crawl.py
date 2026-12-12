@@ -11,6 +11,8 @@ from pydantic import (
     model_validator,
 )
 
+from app.schemas.content import ContentRating, ContentTag
+
 
 class PageClassificationSignals(BaseModel):
     model_config = ConfigDict(extra="ignore")
@@ -82,6 +84,8 @@ class WebsiteCrawlRequest(WebsiteCrawlGroupAssignment):
 class ManualWebsiteCrawlCompletionRequest(BaseModel):
     site_type: str = Field(min_length=1, max_length=64)
     website_topics: list[str] = Field(default_factory=list, max_length=30)
+    content_rating: ContentRating | None = None
+    content_tags: list[ContentTag] = Field(default_factory=list, max_length=20)
     language: str | None = Field(default=None, max_length=35)
     home_page_url: HttpUrl | None = None
     home_content: str | None = Field(default=None, max_length=20000)
@@ -107,7 +111,7 @@ class ManualWebsiteCrawlCompletionRequest(BaseModel):
             raise ValueError("Site type is required.")
         return normalized
 
-    @field_validator("website_topics", "emails", "phones")
+    @field_validator("website_topics", "content_tags", "emails", "phones")
     @classmethod
     def normalize_manual_values(cls, values: list[str]) -> list[str]:
         return list(dict.fromkeys(value.strip() for value in values if value.strip()))

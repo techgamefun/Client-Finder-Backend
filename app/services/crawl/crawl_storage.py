@@ -15,10 +15,12 @@ from sqlalchemy.orm import Session
 from app.config import settings
 
 
-CRAWL_DOCUMENT_SCHEMA_VERSION = 3
+CRAWL_DOCUMENT_SCHEMA_VERSION = 4
 _RELATIONAL_CRAWL_FIELDS = (
     "site_type",
     "website_topics",
+    "content_rating",
+    "content_tags",
     "language",
     "emails",
     "phones",

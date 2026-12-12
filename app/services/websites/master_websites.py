@@ -408,6 +408,11 @@ def get_master_analytics_by_ids(
             site_data: dict[str, object] = {
                 "category": website.category,
                 "page_type": website.page_type,
+                "content_rating": website.content_rating,
+                "content_tags": website.content_tags or [],
+                "content_classification_manual": (
+                    website.content_classification_manual
+                ),
                 "site_topic": website.site_topic or [],
                 "language": website.language,
                 "favicon_url": website.favicon_url,
@@ -1020,6 +1025,11 @@ def get_master_registry_analytics_by_ids(
                 site_data: dict[str, object] = {
                     "category": website.category,
                     "page_type": website.page_type,
+                    "content_rating": website.content_rating,
+                    "content_tags": website.content_tags or [],
+                    "content_classification_manual": (
+                        website.content_classification_manual
+                    ),
                     "site_topic": website.site_topic or [],
                     "language": website.language,
                     "favicon_url": website.favicon_url,
@@ -1351,6 +1361,9 @@ def _apply_analytics(
         elif key in {
             "category",
             "page_type",
+            "content_rating",
+            "content_tags",
+            "content_classification_manual",
             "site_topic",
             "language",
             "favicon_url",
@@ -1402,6 +1415,9 @@ def _apply_site_fields(website: MasterWebsite, values: dict[str, object]) -> Non
     field_map = {
         "category": "category",
         "page_type": "page_type",
+        "content_rating": "content_rating",
+        "content_tags": "content_tags",
+        "content_classification_manual": "content_classification_manual",
         "site_topic": "site_topic",
         "language": "language",
         "favicon_url": "favicon_url",

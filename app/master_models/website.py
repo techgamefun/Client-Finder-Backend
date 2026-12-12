@@ -3,6 +3,13 @@ from app.master_models._base import *
 
 class MasterWebsite(MasterBase):
     __tablename__ = "websites"
+    __table_args__ = (
+        CheckConstraint(
+            "content_rating IS NULL OR content_rating IN "
+            "('ALL_AGES', '13_PLUS', '18_PLUS', 'UNKNOWN')",
+            name="ck_websites_content_rating_allowed",
+        ),
+    )
 
     id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True),
@@ -13,6 +20,17 @@ class MasterWebsite(MasterBase):
     website_url: Mapped[str] = mapped_column(String(2000), nullable=False)
     category: Mapped[str | None] = mapped_column(String(64))
     page_type: Mapped[str | None] = mapped_column(String(64))
+    content_rating: Mapped[str | None] = mapped_column(String(16))
+    content_tags: Mapped[list[str]] = mapped_column(
+        json_type,
+        nullable=False,
+        default=list,
+    )
+    content_classification_manual: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+    )
     site_topic: Mapped[list[str]] = mapped_column(
         json_type,
         nullable=False,

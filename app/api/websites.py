@@ -31,6 +31,7 @@ from app.models import (
 )
 from app.schemas.job_queue import BatchJobRetryRequest, BatchJobRetryResponse
 from app.schemas.job_queue import QueueJobsPageResponse
+from app.schemas.content import ContentTag
 from app.schemas.pagespeed import PageSpeedScanSummary
 from app.schemas.website import (
     WebsiteCorpusAnalysisResponse,
@@ -439,6 +440,14 @@ def list_website_registry_page(
     ]
     | None = Query(default=None, alias="status"),
     page_type: str | None = Query(default=None, max_length=64),
+    content_rating: Literal[
+        "ALL_AGES",
+        "13_PLUS",
+        "18_PLUS",
+        "UNKNOWN",
+    ]
+    | None = Query(default=None),
+    content_tags: Annotated[list[ContentTag] | None, Query(max_length=100)] = None,
     category: str | None = Query(default=None, max_length=100),
     discovery_source: str | None = Query(default=None, max_length=255),
     tld_domain: Annotated[str, Query(max_length=63)] = "",
@@ -511,6 +520,8 @@ def list_website_registry_page(
             for value in (
                 status_filter,
                 page_type,
+                content_rating,
+                *(content_tags or []),
                 category,
                 discovery_source,
                 tld_domain or None,
@@ -595,6 +606,8 @@ def list_website_registry_page(
             group_id=group_id,
             status=status_filter,
             page_type=page_type,
+            content_rating=content_rating,
+            content_tags=content_tags or [],
             category=category,
             discovery_source=discovery_source,
             tld_domain=tld_domain,
@@ -1453,6 +1466,9 @@ def update_website(
         else:
             if website.discovery_source == "listing_website":
                 website.discovery_source = website.discovery_provider or "manual"
+    if "content_rating" in changes or "content_tags" in changes:
+        website.content_classification_manual = True
+        changes["content_classification_manual"] = True
     for field, value in changes.items():
         setattr(website, field, value)
     ensure_master_website_link(db, website)
@@ -1465,7 +1481,15 @@ def update_website(
             detail="A website with this domain already exists.",
         ) from exc
     db.refresh(website)
-    for field in ("category", "page_type", "site_topic", "language"):
+    for field in (
+        "category",
+        "page_type",
+        "content_rating",
+        "content_tags",
+        "content_classification_manual",
+        "site_topic",
+        "language",
+    ):
         if field in changes:
             update_master_website_analytics(
                 website.master_website_id,
@@ -1613,6 +1637,17 @@ def _website_response(
         or website.site_topic
         or []
     )
+    content_rating = (
+        master_data.get("content_rating")
+        or master_site.get("content_rating")
+        or website.content_rating
+    )
+    content_tags = (
+        master_data.get("content_tags")
+        or master_site.get("content_tags")
+        or website.content_tags
+        or []
+    )
     language = (
         master_data.get("language")
         or master_site.get("language")
@@ -1684,6 +1719,11 @@ def _website_response(
         ),
         category=category,
         page_type=page_type,
+        content_rating=content_rating,
+        content_tags=content_tags,
+        content_classification_manual=(
+            website.content_classification_manual
+        ),
         site_topic=topics,
         language=language,
         status=website.status,

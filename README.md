@@ -69,7 +69,8 @@ record, crawl page content, classification signals, contact/social links, the
 ten most recent PageSpeed score summaries, and crawl-job history. Lighthouse
 audit reports are not retained; scan detail endpoints return only the four
 category scores. The list API supports bounded `limit`/`offset`, page type, and
-search filters. Website type, site topic, and language can be edited with
+search filters. Website type, site topic, content rating, content tags, and
+language can be edited with
 `PATCH /api/v1/websites/{id}`. The **Add to Lead** action creates
 companies for the filtered crawled websites and marks their registry status as
 `lead`; listing websites are excluded. Newly created companies use the domain

@@ -28,7 +28,14 @@ def get_website_enrichment_counts(
     return WebsiteEnrichmentCountsResponse(
         classification_missing_count=sum(
             website.crawl_id is not None
-            and (not website.page_type or not website.site_topic)
+            and (
+                not website.page_type
+                or not website.site_topic
+                or (
+                    website.content_rating is None
+                    and not website.content_classification_manual
+                )
+            )
             for website in websites
         ),
         ahrefs_missing_count=sum(

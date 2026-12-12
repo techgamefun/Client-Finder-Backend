@@ -249,7 +249,13 @@ New domains are sent to the existing `website_crawl_jobs` queue. Crawl state
 remains solely on those job rows; a domain with an active job or saved crawl
 does not get another discovery crawl queued. The worker persists successful
 crawl data and links it to the domain registry row. The Websites page displays
-the crawl signals and allows editing website type, site topic, and language.
+the crawl signals and allows editing website type, site topic, content rating,
+content tags, and language. Content rating and tags are stored on both tenant
+and master website rows. Both Go workers classify homepage evidence with
+weighted URL, metadata, and body-text rules; strong explicit sexual-content or
+graphic-violence evidence can produce `18_PLUS`, while weak or conflicting
+evidence remains `UNKNOWN`. Manual edits are protected from automatic
+reclassification.
 This discovery flow does not create companies or queue PageSpeed scans.
 
 The Website Indexing Queue exposes organization-scoped exclusions through

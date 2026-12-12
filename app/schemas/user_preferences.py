@@ -24,6 +24,8 @@ WebsiteColumn = Literal[
     "outreach_from",
     "keywords",
     "website_type",
+    "content_rating",
+    "content_tags",
     "site_topic",
     "service",
     "service_price",

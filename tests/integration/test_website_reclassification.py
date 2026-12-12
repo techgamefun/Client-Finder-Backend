@@ -203,8 +203,8 @@ def test_bulk_reclassification_queues_eligible_websites_and_is_idempotent(client
 
     assert response.status_code == 202
     assert response.json() == {
-        "eligible_count": 3,
-        "queued_count": 3,
+        "eligible_count": 4,
+        "queued_count": 4,
         "already_queued_count": 0,
         "skipped_count": 0,
     }
@@ -212,15 +212,15 @@ def test_bulk_reclassification_queues_eligible_websites_and_is_idempotent(client
     repeated = client.post("/api/v1/websites/reclassify-unclassified")
     assert repeated.status_code == 202
     assert repeated.json() == {
-        "eligible_count": 3,
+        "eligible_count": 4,
         "queued_count": 0,
-        "already_queued_count": 3,
+        "already_queued_count": 4,
         "skipped_count": 0,
     }
 
     with TestingSessionLocal() as db:
         jobs = db.scalars(select(WebsiteClassificationJob)).all()
-    assert len(jobs) == 3
+    assert len(jobs) == 4
     assert all(job.status == "queued" for job in jobs)
 
 

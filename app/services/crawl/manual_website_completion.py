@@ -98,6 +98,10 @@ def _complete_failed_website_crawl_manually(
         website.classification_manual = True
         if payload.website_topics:
             website.site_topic = payload.website_topics
+        if payload.content_rating is not None or payload.content_tags:
+            website.content_rating = payload.content_rating or "UNKNOWN"
+            website.content_tags = payload.content_tags
+            website.content_classification_manual = True
 
         crawl = SimpleNamespace(
             id=uuid4(),
@@ -153,6 +157,25 @@ def _complete_failed_website_crawl_manually(
             payload.website_topics,
             tenant_db=db,
         )
+        if payload.content_rating is not None or payload.content_tags:
+            update_master_website_analytics(
+                website.master_website_id,
+                "content_rating",
+                website.content_rating,
+                tenant_db=db,
+            )
+            update_master_website_analytics(
+                website.master_website_id,
+                "content_tags",
+                website.content_tags,
+                tenant_db=db,
+            )
+            update_master_website_analytics(
+                website.master_website_id,
+                "content_classification_manual",
+                True,
+                tenant_db=db,
+            )
         update_master_website_analytics(
             website.master_website_id,
             "crawl",
@@ -165,6 +188,8 @@ def _complete_failed_website_crawl_manually(
                 "schema_version": crawl.page_data_schema_version,
                 "site_type": payload.site_type,
                 "website_topics": payload.website_topics,
+                "content_rating": payload.content_rating,
+                "content_tags": payload.content_tags,
                 "language": payload.language,
             },
             tenant_db=db,

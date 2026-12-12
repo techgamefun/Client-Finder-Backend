@@ -212,6 +212,19 @@ class Website(TenantOwnedMixin, Base):
         default=False,
         server_default="false",
     )
+    content_rating: Mapped[str | None] = mapped_column(String(16))
+    content_tags: Mapped[list[str]] = mapped_column(
+        JSON,
+        nullable=False,
+        default=list,
+        server_default="[]",
+    )
+    content_classification_manual: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default="false",
+    )
     site_topic: Mapped[list[str]] = mapped_column(
         JSON,
         nullable=False,
@@ -285,6 +298,11 @@ class Website(TenantOwnedMixin, Base):
             "status IN ('new', 'checked', 'qualified', 'contacted', "
             "'converted', 'disqualified', 'needs_review')",
             name="ck_websites_status_allowed",
+        ),
+        CheckConstraint(
+            "content_rating IS NULL OR content_rating IN "
+            "('ALL_AGES', '13_PLUS', '18_PLUS', 'UNKNOWN')",
+            name="ck_websites_content_rating_allowed",
         ),
         Index("ix_websites_page_type", "page_type"),
         Index("ix_websites_created_at", "created_at"),
